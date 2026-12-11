@@ -54,7 +54,7 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
         sql.append("ON c.table_name = t.table_name");
         if (StringUtil.isNotEmpty(tableName)) {
             sql.append(" AND t.table_name = '");
-            sql.append((sqlBeanMeta.getSqlBeanConfig().getToUpperCase() != null && sqlBeanMeta.getSqlBeanConfig().getToUpperCase()) ? tableName.toUpperCase() : tableName);
+            sql.append((sqlBeanMeta.getSqlBeanConfig().getToUpperCase() != null && sqlBeanMeta.getSqlBeanConfig().getToUpperCase()) ? escapeLiteral(tableName.toUpperCase()) : escapeLiteral(tableName));
             sql.append("'");
         }
         return sql.toString();
@@ -76,7 +76,7 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
         sql.append("LEFT JOIN user_constraints uc2 ON uc2.constraint_name = ucc.constraint_name AND uc2.constraint_type = 'R' ");
         sql.append("INNER JOIN user_col_comments ON user_col_comments.table_name = col.table_name AND user_col_comments.column_name = col.column_name ");
         sql.append("WHERE col.table_name = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }

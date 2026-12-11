@@ -50,12 +50,12 @@ public class MysqlDialect extends AbstractDialect<JavaMapMySqlType> {
         sql.append("FROM information_schema.tables ");
         sql.append("WHERE table_type = 'BASE TABLE' AND table_schema = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("database()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND table_name = '" + tableName + "'");
+            sql.append(" AND table_name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -82,12 +82,12 @@ public class MysqlDialect extends AbstractDialect<JavaMapMySqlType> {
         sql.append("FROM information_schema.columns ");
         sql.append("WHERE table_schema = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("database()");
         }
         sql.append(" AND table_name = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }
@@ -154,7 +154,7 @@ public class MysqlDialect extends AbstractDialect<JavaMapMySqlType> {
         remarksSql.append(SqlConstant.COMMENT);
         remarksSql.append(SqlConstant.EQUAL_TO);
         remarksSql.append(SqlConstant.SINGLE_QUOTATION_MARK);
-        remarksSql.append(StringUtil.isNotBlank(item.getColumnInfo().getRemarks()) ? item.getColumnInfo().getRemarks() : "''");
+        remarksSql.append(StringUtil.isNotBlank(item.getColumnInfo().getRemarks()) ? escapeLiteral(item.getColumnInfo().getRemarks()) : "''");
         remarksSql.append(SqlConstant.SINGLE_QUOTATION_MARK);
         return remarksSql.toString();
     }

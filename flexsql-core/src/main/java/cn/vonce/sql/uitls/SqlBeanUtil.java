@@ -1005,6 +1005,18 @@ public class SqlBeanUtil {
 
     /**
      * 获取字段类型
+     * <p>
+     * 入参来自 {@link #getJdbcType(SqlBeanMeta, java.lang.reflect.Field)}，即「实体字段 + 当前方言」
+     * 推断出的列类型。未被本方法识别的常量会落到 {@code default} 的 {@code OBJECT_TYPE}，
+     * 该分支按字符串字面量拼接（外层加单引号），因此<b>数值与布尔类型必须在此显式列出</b>，
+     * 否则会被拼成 {@code '20'} 这种形式。
+     * </p>
+     * <p>
+     * 曾遗漏 {@code INT}（MySQL / H2 / SQLServer 用此名，与 {@code INTEGER} 并存）、
+     * {@code REAL}、{@code NUMBER}（Oracle）、{@code BOOLEAN}（H2 / Hsql），
+     * 导致这些字段的整数常量在 MySQL 上以字符串形式参与比较，
+     * 可能使索引失效。新增方言映射常量时请同步检查这里。
+     * </p>
      *
      * @param jdbcType
      * @return
@@ -1031,15 +1043,21 @@ public class SqlBeanUtil {
                 whatType = WhatType.DATE_TYPE;
                 break;
             case BIT:
+            case BOOLEAN:
                 whatType = WhatType.BOOL_TYPE;
                 break;
             case TINYINT:
             case SMALLINT:
+            case MEDIUMINT:
+            case INT:
             case INTEGER:
             case BIGINT:
             case LONG:
+            case NUMBER:
+            case YEAR:
             case FLOAT:
             case DOUBLE:
+            case REAL:
             case DECIMAL:
             case NUMERIC:
             case MONEY:
@@ -1114,6 +1132,31 @@ public class SqlBeanUtil {
         } else {
             whatType = whatType(jdbcType);
         }
+        // 方言只取一次：字符串字面量的转义规则完全由它决定
+        DbType dbType = common != null && common.getSqlBeanMeta() != null
+                ? common.getSqlBeanMeta().getDbType() : null;
+        // 实现 SqlEnum 的枚举一律取其 code 作为字面量，优先级高于任何类型推断。
+        // 不能只在 default 分支处理：枚举的泛型类型决定了 jdbcType 的推断结果，
+        // 进而决定 whatType 走哪个分支，而各方言的映射枚举名并不统一。以 Integer 泛型
+        // 枚举为例：
+        //   PostgreSQL -> JavaMapPostgresqlType.INTEGER -> JdbcType.INTEGER
+        //              -> whatType 命中 VALUE_TYPE -> value.toString() 得到枚举名（如 NORMAL），
+        //                 裸拼进 SQL 后报 "column normal does not exist"；
+        //   MySQL      -> JavaMapMySqlType.INT -> JdbcType.INT
+        //              -> whatType(JdbcType) 的 switch 未列 INT，落到 OBJECT_TYPE，
+        //                 于是进 default 分支，那里原有 instanceof SqlEnum 判断恰好取到了 code。
+        // 也就是说 MySQL 一直只是碰巧正确。放在这里才能让所有方言得到同一结果。
+        if (value instanceof SqlEnum<?>) {
+            Object code = ((SqlEnum<?>) value).getCode();
+            if (code == null) {
+                return SqlConstant.NULL_VALUE;
+            }
+            // code 为字符串时是字面量，需加引号并转义；其余（数字、布尔等）按数值拼接
+            if (code instanceof CharSequence || code instanceof Character) {
+                return single_quotation_mark + filterSQLInject(code.toString(), dbType) + single_quotation_mark;
+            }
+            return code.toString();
+        }
         switch (whatType) {
             case VALUE_TYPE:
                 if (jdk8DateType(value.getClass()) == WhatType.DATE_TYPE) {
@@ -1123,7 +1166,6 @@ public class SqlBeanUtil {
                 }
                 break;
             case BOOL_TYPE:
-                DbType dbType = common.getSqlBeanMeta().getDbType();
                 if (dbType == DbType.Postgresql) {
                     sqlValue = Boolean.parseBoolean(value.toString()) ? "'1'" : "'0'";
                 } else if (dbType == DbType.H2 || dbType == DbType.Hsql) {
@@ -1140,12 +1182,10 @@ public class SqlBeanUtil {
                 }
                 break;
             default:
-                if (value instanceof SqlEnum<?>) {
-                    sqlValue = ((SqlEnum<?>) value).getCode().toString();
-                } else if (value instanceof Date) {
+                if (value instanceof Date) {
                     sqlValue = single_quotation_mark + DateUtil.unifyDateToString(value) + single_quotation_mark;
                 } else {
-                    sqlValue = single_quotation_mark + filterSQLInject(value.toString()) + single_quotation_mark;
+                    sqlValue = single_quotation_mark + filterSQLInject(value.toString(), dbType) + single_quotation_mark;
                 }
                 break;
         }
@@ -1166,11 +1206,45 @@ public class SqlBeanUtil {
     }
 
     /**
+     * 过滤sql注入（按数据库方言）
+     * <p>
+     * <b>MySQL / MariaDB</b>：沿用反斜杠转义（{@code '} → {@code \'}、{@code \} → {@code \\}）。
+     * 这是历史行为，在默认 sql_mode 下成立。
+     * </p>
+     * <p>
+     * <b>其它方言（PostgreSQL / SQLite / H2 / SQLServer / Oracle / DB2 / Derby / HSQLDB）</b>：
+     * 只做 {@code '} → {@code ''}，反斜杠、双引号、控制字符一律不改写。
+     * 因为标准 SQL 中反斜杠是普通字符，{@code \'} 不构成转义——字符串会在 {@code \} 后的
+     * 那个单引号处提前闭合，剩余内容被当作 SQL 执行（CVE 级注入）。
+     * </p>
+     * <p>
+     * {@code ''} 转义不引入任何新字节，因此对 GBK 等宽字节字符集的注入同样安全；
+     * 而 {@code \'} 会引入 {@code 0x5c}，存在被前导字节吞掉的风险。
+     * </p>
+     *
+     * @param str    原始值
+     * @param dbType 目标数据库类型，为 null 时按标准 SQL 处理
+     * @return 转义后的字面量内容（不含外层引号）
+     */
+    public static String filterSQLInject(String str, DbType dbType) {
+        if (str == null) {
+            return "";
+        }
+        if (dbType == DbType.MySQL || dbType == DbType.MariaDB) {
+            return filterSQLInject(str);
+        }
+        return str.replace("'", "''");
+    }
+
+    /**
      * 过滤sql注入
      *
      * @param str
      * @return
+     * @deprecated 硬编码 MySQL 反斜杠规则，在 PostgreSQL / SQLite / H2 等标准 SQL 库上会导致注入。
+     * 请改用 {@link #filterSQLInject(String, DbType)}。
      */
+    @Deprecated
     public static String filterSQLInject(String str) {
         if (str == null) {
             return "";
@@ -1188,11 +1262,39 @@ public class SqlBeanUtil {
     }
 
     /**
+     * 过滤LIKE查询中的通配符，防止通配符注入（按数据库方言）
+     *
+     * @param str    原始值
+     * @param dbType 目标数据库类型
+     * @return 已转义 {@code %}、{@code _} 与单引号的内容
+     */
+    public static String filterLikeWildcard(String str, DbType dbType) {
+        if (str == null) {
+            return "";
+        }
+        if (dbType == DbType.MySQL || dbType == DbType.MariaDB) {
+            // MySQL/MariaDB：保持历史行为。反斜杠在这里既是字面量转义符又是 LIKE 默认转义符，
+            // filterSQLInject 已把 \ 加倍成 \\，再补 \% 后语义正好是「字面 %」。
+            return filterSQLInject(str, dbType).replace("%", "\\%")
+                      .replace("_", "\\_");
+        }
+        // 标准 SQL：反斜杠是普通字符，filterSQLInject 不会改动它；
+        // 但 LIKE 模式串里反斜杠是转义前缀（配合 ESCAPE '\'），必须先自身加倍，
+        // 否则 C:\temp 会被解析成 "C:" + 转义的 t + "emp"，匹配不到 C:\temp。
+        return str.replace("\\", "\\\\")
+                  .replace("%", "\\%")
+                  .replace("_", "\\_")
+                  .replace("'", "''");
+    }
+
+    /**
      * 过滤LIKE查询中的通配符，防止通配符注入
      *
      * @param str
      * @return
+     * @deprecated 硬编码 MySQL 反斜杠规则，请改用 {@link #filterLikeWildcard(String, DbType)}。
      */
+    @Deprecated
     public static String filterLikeWildcard(String str) {
         if (str == null) {
             return "";
@@ -1532,7 +1634,8 @@ public class SqlBeanUtil {
                 sql.append(SqlConstant.COMMENT);
                 sql.append(SqlConstant.SPACES);
                 sql.append(SqlConstant.SINGLE_QUOTATION_MARK);
-                sql.append(columnInfo.getRemarks());
+                // MySQL 同样接受 '' 作为字面量内的单引号转义；不转义会让含撇号的注释生成非法 DDL
+                sql.append(columnInfo.getRemarks().replace("'", "''"));
                 sql.append(SqlConstant.SINGLE_QUOTATION_MARK);
             }
             //存在排序

@@ -60,12 +60,12 @@ public class DerbyDialect extends AbstractDialect<JavaMapDerbyType> {
         sql.append("ON sc.SCHEMAID = tb.SCHEMAID ");
         sql.append("WHERE TABLETYPE = 'T' AND sc.SCHEMANAME = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'SA'");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND tablename = '" + tableName + "'");
+            sql.append(" AND tablename = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -90,12 +90,12 @@ public class DerbyDialect extends AbstractDialect<JavaMapDerbyType> {
         sql.append("ON sc.SCHEMAID = tb.SCHEMAID ");
         sql.append("WHERE sc.SCHEMANAME = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'SA'");
         }
         sql.append(" AND tb.TABLENAME = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("' ORDER BY cl.COLUMNNUMBER");
         return sql.toString();
     }

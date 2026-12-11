@@ -52,12 +52,12 @@ public class DB2Dialect extends AbstractDialect<JavaMapDB2Type> {
         sql.append("WHERE type = 'T' ");
         sql.append("AND creator = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("current user");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND name = '" + tableName + "'");
+            sql.append(" AND name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -78,7 +78,7 @@ public class DB2Dialect extends AbstractDialect<JavaMapDB2Type> {
         sql.append("LEFT JOIN user_constraints uc2 ON uc2.constraint_name = ucc.constraint_name AND uc2.constraint_type = 'R' ");
         sql.append("INNER JOIN user_col_comments ON user_col_comments.table_name = col.table_name AND user_col_comments.column_name = col.column_name ");
         sql.append("WHERE col.table_name = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }

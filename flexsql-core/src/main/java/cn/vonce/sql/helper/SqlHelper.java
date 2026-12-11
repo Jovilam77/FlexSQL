@@ -193,7 +193,8 @@ public class SqlHelper {
             sqlSb.append(SqlConstant.COMMENT);
             sqlSb.append(SqlConstant.EQUAL_TO);
             sqlSb.append(SqlConstant.SINGLE_QUOTATION_MARK);
-            sqlSb.append(remarks);
+            // 表注释是字面量，含单引号必须转义（MySQL 接受 '' 写法）
+            sqlSb.append(remarks.replace("'", "''"));
             sqlSb.append(SqlConstant.SINGLE_QUOTATION_MARK);
         }
         return sqlSb.toString();
@@ -1127,9 +1128,9 @@ public class SqlHelper {
             value = conditionInfo.getValue();
             //对like操作符处理
             if (operator.indexOf(SqlConstant.LIKE) > -1) {
-                // 转义用户输入中的通配符，防止通配符注入
+                // 转义用户输入中的通配符，防止通配符注入（按方言：标准 SQL 里反斜杠不是转义符）
                 String originalValue = value != null ? value.toString() : "";
-                String escapedValue = SqlBeanUtil.filterLikeWildcard(originalValue);
+                String escapedValue = SqlBeanUtil.filterLikeWildcard(originalValue, common.getSqlBeanMeta().getDbType());
                 
                 if (conditionInfo.getSqlOperator() == SqlOperator.LIKE || conditionInfo.getSqlOperator() == SqlOperator.LIKE_L || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE_L) {
                     escapedValue = SqlConstant.PERCENT + escapedValue;
@@ -1137,7 +1138,9 @@ public class SqlHelper {
                 if (conditionInfo.getSqlOperator() == SqlOperator.LIKE || conditionInfo.getSqlOperator() == SqlOperator.LIKE_R || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE_R) {
                     escapedValue = escapedValue + SqlConstant.PERCENT;
                 }
-                value = SqlConstant.SINGLE_QUOTATION_MARK + escapedValue + SqlConstant.SINGLE_QUOTATION_MARK;
+                // 通配符用反斜杠转义，必须显式声明 ESCAPE，否则 SQLite 等方言把 \% 当作字面反斜杠 + 通配符
+                value = SqlConstant.SINGLE_QUOTATION_MARK + escapedValue + SqlConstant.SINGLE_QUOTATION_MARK
+                        + getLikeEscapeClause(common);
             } else {
                 value = SqlBeanUtil.getActualValue(common, value);
             }
@@ -1161,6 +1164,29 @@ public class SqlHelper {
             sql.append(SqlConstant.END_BRACKET);
         }
         return sql;
+    }
+
+    /**
+     * LIKE 条件的 ESCAPE 子句。
+     * <p>
+     * 通配符转义统一用反斜杠（{@code \%} / {@code \_}），但 SQL 标准要求显式声明转义符，
+     * 否则 SQLite / Oracle / SQL Server / DB2 等方言会把反斜杠当作普通字符，
+     * 导致 LIKE 匹配不到数据（转义失效）。
+     * </p>
+     * <p>
+     * MySQL / MariaDB 的反斜杠本来就是 LIKE 的默认转义符，无需也不添加该子句，
+     * 这样 MySQL 生成的 SQL 与 1.7.2 保持逐字节一致。
+     * </p>
+     *
+     * @param common 上下文
+     * @return 形如 {@code  ESCAPE '\'} 的片段；MySQL/MariaDB 返回空串
+     */
+    private static String getLikeEscapeClause(Common common) {
+        DbType dbType = common.getSqlBeanMeta().getDbType();
+        if (dbType == DbType.MySQL || dbType == DbType.MariaDB) {
+            return "";
+        }
+        return " ESCAPE '\\'";
     }
 
     /**

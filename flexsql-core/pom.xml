@@ -108,7 +108,7 @@
 
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-core</artifactId>
-    <version>1.7.2</version>
+    <version>1.7.3</version>
     <packaging>jar</packaging>
 
     <dependencies>
@@ -126,6 +126,19 @@
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
             <version>4.13.1</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- 安全回归测试：真库验证 SQL 注入与转义行为 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.1.214</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.xerial</groupId>
+            <artifactId>sqlite-jdbc</artifactId>
+            <version>3.21.0.1</version>
             <scope>test</scope>
         </dependency>
     </dependencies>
