@@ -2,22 +2,29 @@ package cn.vonce.sql.dialect;
 
 import cn.vonce.sql.annotation.SqlJSON;
 import cn.vonce.sql.bean.Alter;
+import cn.vonce.sql.bean.Column;
 import cn.vonce.sql.bean.ColumnInfo;
 import cn.vonce.sql.bean.Select;
 import cn.vonce.sql.bean.Table;
+import cn.vonce.sql.bean.Upsert;
 import cn.vonce.sql.config.SqlBeanMeta;
 import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.enumerate.AlterType;
 import cn.vonce.sql.enumerate.DbType;
 import cn.vonce.sql.enumerate.JavaMapSqlServerType;
 import cn.vonce.sql.enumerate.JdbcType;
+import cn.vonce.sql.enumerate.LockType;
+import cn.vonce.sql.enumerate.LockWaitMode;
 import cn.vonce.sql.exception.SqlBeanException;
+import cn.vonce.sql.helper.SqlHelper;
 import cn.vonce.sql.uitls.SqlBeanUtil;
 import cn.vonce.sql.uitls.StringUtil;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
  * SQLServer方言
@@ -27,6 +34,8 @@ import java.util.List;
  * @date 2024/4/16 10:09
  */
 public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
+
+    private static final Logger logger = Logger.getLogger(SqlServerDialect.class.getName());
 
     @Override
     public JavaMapSqlServerType getType(Field field) {
@@ -277,6 +286,46 @@ public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
         sqlSb.append(pageParam[1]);
     }
 
+    /**
+     * 表级锁提示（SQL Server 用 WITH (UPDLOCK[, READPAST | NOWAIT]) 实现行锁语义）
+     * <p>
+     * SQL Server 没有 FOR UPDATE / FOR SHARE 语法，而是用表提示表达悲观行锁：
+     * - FOR_UPDATE / FOR_SHARE → WITH (UPDLOCK)            （对已读取行加更新锁，阻塞直至锁释放）
+     * - NOWAIT                → WITH (UPDLOCK, NOWAIT)     （获取不到锁立即报错）
+     * - SKIP_LOCKED           → WITH (UPDLOCK, READPAST)   （跳过已被其它事务锁定的行）
+     * <p>
+     * FOR SHARE 在 SQL Server 无严格等价语义，统一用 UPDLOCK 表达并提示。
+     * 表提示必须紧贴 FROM / JOIN 后的表名，因此由 buildSelectSql 在拼接表名后立即调用本方法
+     * （主表与每个 join 表都会各自注入一次，符合 SQL Server 表提示语法）。
+     * UPDLOCK / NOWAIT / READPAST 在所有受支持的 SQL Server 版本中均可用，无需版本门控；
+     * 版本未探测（major=0）时同样直接下发，与 MySQL/PostgreSQL 的处理口径一致。
+     * 由于锁已通过表提示注入，appendLockClause（尾部子句钩子）对 SQL Server 保持默认 no-op。
+     * 注：OF 表限制在 SQL Server 表提示中无对应写法，故此处忽略 lockOfTables。
+     *
+     * @param sqlSb  SQL构建器
+     * @param select 查询对象
+     */
+    @Override
+    public void appendTableHint(StringBuilder sqlSb, Select select) {
+        LockType lockType = select.getLockType();
+        if (lockType == null || lockType == LockType.NONE) {
+            return;
+        }
+        // FOR SHARE 在 SQL Server 无直接等价，统一映射为 UPDLOCK
+        LockWaitMode waitMode = select.getLockWaitMode();
+        sqlSb.append(SqlConstant.SPACES);
+        sqlSb.append("WITH ");
+        sqlSb.append(SqlConstant.BEGIN_BRACKET);
+        if (waitMode == LockWaitMode.SKIP_LOCKED) {
+            sqlSb.append("UPDLOCK, READPAST");
+        } else if (waitMode == LockWaitMode.NOWAIT) {
+            sqlSb.append("UPDLOCK, NOWAIT");
+        } else {
+            sqlSb.append("UPDLOCK");
+        }
+        sqlSb.append(SqlConstant.END_BRACKET);
+    }
+
     @Override
     public String getSchemaSql(SqlBeanMeta sqlBeanMeta, String schemaName) {
         StringBuilder sql = new StringBuilder();
@@ -308,6 +357,83 @@ public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
         sql.append(this.getSchemaName(sqlBeanMeta, schemaName));
         sql.append("]'); END");
         return sql.toString();
+    }
+
+    @Override
+    public boolean useRecursiveKeyword() {
+        return false;
+    }
+
+    @Override
+    public boolean useMergeForUpsert() {
+        return true;
+    }
+
+    /**
+     * 构造 SQL Server 的 UPSERT（以 MERGE INTO 实现）。
+     * <p>
+     * SQL Server 没有 INSERT ... ON CONFLICT 语法，故用 {@code MERGE INTO t T USING (...) SRC ON (...) ...} 表达。
+     * USING 源为多行表值构造器 {@code (VALUES (...), (...)) AS SRC (col1, col2, ...)}；
+     * ON 匹配条件优先取 {@code onConflict} 指定的列，未指定时回退到主键。
+     *
+     * @param upsert      UPSERT 对象
+     * @param tableName   目标表名（已按本方言格式化）
+     * @param fieldNames  已转义的列名列表
+     * @param valueRows   每行值表达式列表，元素形如 {@code (v1, v2, ...)}
+     * @param valueCells  每行的值单元列表（与 fieldNames 一一对应）
+     * @return 完整 MERGE SQL；无法生成（如缺匹配列）时返回 null 交由调用方降级
+     */
+    @Override
+    public String buildMergeSql(Upsert<?> upsert, String tableName, List<String> fieldNames,
+                                List<String> valueRows, List<List<String>> valueCells) {
+        String escape = SqlBeanUtil.getEscape(upsert);
+        boolean toUpper = SqlBeanUtil.isToUpperCase(upsert);
+        // 构造 USING 源：表值构造器 (VALUES (cells), ...) AS SRC (fieldNames)
+        // valueRows 每个元素已是 (v1, v2, ...) 形式，直接拼接为 VALUES 构造器
+        StringBuilder sourceSql = new StringBuilder();
+        sourceSql.append(SqlConstant.BEGIN_BRACKET).append(SqlConstant.VALUES)
+                .append(String.join(SqlConstant.COMMA, valueRows))
+                .append(SqlConstant.END_BRACKET).append(SqlConstant.SPACES).append("AS SRC").append(SqlConstant.SPACES);
+        sourceSql.append(SqlConstant.BEGIN_BRACKET);
+        sourceSql.append(String.join(SqlConstant.COMMA, fieldNames));
+        sourceSql.append(SqlConstant.END_BRACKET);
+        // ON 匹配条件：冲突列优先，否则回退主键
+        String onClause = buildMergeOnClause(upsert, escape, toUpper);
+        if (onClause == null) {
+            return null;
+        }
+        return SqlHelper.buildMergeSql(upsert, tableName, fieldNames, sourceSql.toString(), onClause);
+    }
+
+    /**
+     * 构造 MERGE 的 ON 匹配条件（T.col = SRC.col）。
+     * 优先使用 {@code onConflict} 指定的列；未指定时回退到实体类主键。
+     *
+     * @return ON 条件文本（如 T.[id] = SRC.[id]）；无可用匹配列时返回 null
+     */
+    private String buildMergeOnClause(Upsert<?> upsert, String escape, boolean toUpper) {
+        List<Column> conflict = upsert.getConflictColumns();
+        if (conflict == null || conflict.isEmpty()) {
+            // 未显式指定冲突列，回退到主键
+            try {
+                Field idField = SqlBeanUtil.getIdField(upsert.getBeanClass());
+                conflict = Collections.singletonList(SqlBeanUtil.getColumnByField(idField, upsert.getBeanClass()));
+            } catch (SqlBeanException e) {
+                logger.warning("UPSERT 未指定 onConflict 且无法解析主键，无法生成 MERGE 的 ON 匹配条件（" + e.getMessage() + "），已降级为普通 INSERT");
+                return null;
+            }
+        }
+        StringBuilder on = new StringBuilder();
+        for (int i = 0; i < conflict.size(); i++) {
+            String col = escape + conflict.get(i).getName(toUpper) + escape;
+            on.append("T").append(SqlConstant.POINT).append(col)
+                    .append(SqlConstant.EQUAL_TO)
+                    .append("SRC").append(SqlConstant.POINT).append(col);
+            if (i < conflict.size() - 1) {
+                on.append(SqlConstant.AND);
+            }
+        }
+        return on.toString();
     }
 
 }

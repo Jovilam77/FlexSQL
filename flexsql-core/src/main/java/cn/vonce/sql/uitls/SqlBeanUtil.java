@@ -20,7 +20,9 @@ import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.logging.Logger;
+import java.util.regex.Pattern;
 
 /**
  * SqlBean 工具类 Created by Jovi on 2018/6/17.
@@ -44,6 +46,55 @@ public class SqlBeanUtil {
 
     public static boolean isAndroidEnv() {
         return isAndroidEnv;
+    }
+
+    /**
+     * 当前操作人解析器（可插拔）：用于 @SqlDefaultValue(user = true) 自动注入 createBy / updateBy 等。
+     * 由业务层在应用启动时注册一次，例如从登录上下文 / ThreadLocal 取当前 userId。
+     */
+    private static Function<Class<?>, Object> currentUserSupplier;
+
+    /**
+     * 注册当前操作人解析器
+     *
+     * @param supplier 入参为字段类型，返回当前操作人（如 userId / userName）；返回 null 表示该字段本次不填充
+     */
+    public static void setCurrentUserSupplier(Function<Class<?>, Object> supplier) {
+        currentUserSupplier = supplier;
+    }
+
+    /**
+     * 获取当前操作人（供 @SqlDefaultValue(user = true) 调用）
+     *
+     * @param fieldType 字段类型
+     * @return 操作人值；未注册解析器时返回 null
+     */
+    public static Object getCurrentUser(Class<?> fieldType) {
+        if (currentUserSupplier == null) {
+            logger.warning("未注册当前操作人解析器（SqlBeanUtil.setCurrentUserSupplier），@SqlDefaultValue(user=true) 将不会填充");
+            return null;
+        }
+        try {
+            return currentUserSupplier.apply(fieldType);
+        } catch (Exception e) {
+            logger.warning("获取当前操作人失败：" + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * 安全 SQL 标识符正则：只允许字母、数字、下划线、$ 和 #，且以非数字开头。
+     */
+    private static final Pattern SQL_IDENTIFIER = Pattern.compile("[a-zA-Z_$#][a-zA-Z0-9_$#]*");
+
+    /**
+     * 校验是否为安全的 SQL 标识符（表名 / schema 名），防止 SQL 注入。
+     *
+     * @param name 待校验名称
+     * @return 合法返回 true
+     */
+    public static boolean isValidSqlIdentifier(String name) {
+        return name != null && SQL_IDENTIFIER.matcher(name).matches();
     }
 
     /**
@@ -356,6 +407,41 @@ public class SqlBeanUtil {
     }
 
     /**
+     * 用数据库生成的自增键值回填 bean 的 @SqlId(type = AUTO) 字段（按索引 1:1 对应）
+     * <p>统一使用 JDBC getGeneratedKeys 机制（A 方案），取代原先依赖数据库会话状态的两段式 last_insert_id()。</p>
+     *
+     * @param clazz 实体类（用于取 @SqlId 字段定义）
+     * @param keys  与 bean 顺序一致的生成键列表（无值可为 null）
+     * @param beans 待回填的 bean 实例（与 keys 顺序一致）
+     */
+    public static void setAutoIncrId(Class<?> clazz, List<Long> keys, Object... beans) {
+        if (keys == null || keys.isEmpty() || beans == null || beans.length == 0) {
+            return;
+        }
+        Field idField = getIdField(clazz);
+        if (idField != null && idField.getAnnotation(SqlId.class).type() == IdType.AUTO) {
+            for (int i = 0; i < beans.length; i++) {
+                if (i >= keys.size()) {
+                    break;
+                }
+                Long value = keys.get(i);
+                if (value == null) {
+                    continue;
+                }
+                Object bean = beans[i];
+                if (bean == null) {
+                    continue;
+                }
+                Field field = getIdField(bean.getClass());
+                if (Number.class.isAssignableFrom(field.getType())) {
+                    Object newValue = ReflectUtil.instance().invoke(field.getType(), null, "valueOf", new Class<?>[]{String.class}, new Object[]{value.toString()});
+                    ReflectUtil.instance().set(bean.getClass(), bean, field.getName(), newValue);
+                }
+            }
+        }
+    }
+
+    /**
      * 获取逻辑删除标识字段
      *
      * @param clazz
@@ -382,6 +468,44 @@ public class SqlBeanUtil {
             throw new SqlBeanException("请检查实体类申明逻辑删除的字段是否正确标识@SqlLogically注解");
         }
         return logicallyField;
+    }
+
+    /**
+     * 是否使用租户隔离（实体含 @SqlTenantId 字段）
+     *
+     * @param clazz
+     * @return
+     */
+    public static boolean checkTenant(Class<?> clazz) {
+        List<Field> fieldList = getBeanAllField(clazz);
+        for (Field field : fieldList) {
+            if (field.isAnnotationPresent(SqlTenantId.class)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 获取租户ID标识字段（@SqlTenantId）
+     *
+     * @param clazz
+     * @return
+     */
+    public static Field getTenantField(Class<?> clazz) throws SqlBeanException {
+        List<Field> fieldList = getBeanAllField(clazz);
+        Field tenantField = null;
+        int existTenantField = 0;
+        for (Field field : fieldList) {
+            if (field.isAnnotationPresent(SqlTenantId.class)) {
+                tenantField = field;
+                existTenantField++;
+            }
+            if (existTenantField > 1) {
+                throw new SqlBeanException("请正确标识@SqlTenantId注解，租户字段只能标识一个，但我们在'" + field.getDeclaringClass().getName() + "'此实体类或其父类找到了不止一处");
+            }
+        }
+        return tenantField;
     }
 
     /**
@@ -765,6 +889,10 @@ public class SqlBeanUtil {
             join.setSchema(table != null ? table.getSchema() : sqlJoin.schema());
             join.setTableName(table != null ? table.getName() : sqlJoin.table());
             join.setTableAlias(table != null ? table.getAlias() : StringUtil.isEmpty(sqlJoin.tableAlias()) ? sqlJoin.table() : sqlJoin.tableAlias());
+            // 记录关联实体类，供渲染期行级多租户隔离（ON 子句追加租户过滤）内省 @SqlTenantId 使用
+            if (table != null) {
+                join.setJoinClass(subClazz);
+            }
 
             //如果指定了条件对象
             if (sqlJoin.on() != null && sqlJoin.on() != void.class) {
@@ -927,18 +1055,98 @@ public class SqlBeanUtil {
      * @return
      */
     public static String getSqlFunction(Common common, SqlFun sqlFun) {
+        // 渲染期方言校验（每次校验；DialectSupport.supports 是 O(1) HashMap 查询，可忽略）
+        if (sqlFun.getDialectSupport() != null && common != null && common.getSqlBeanMeta() != null) {
+            String checkResult = sqlFun.checkDialect(common.getSqlBeanMeta());
+            if (checkResult != null) {
+                cn.vonce.sql.enumerate.DialectMode mode = common.getSqlBeanMeta().getDialectMode();
+                if (mode == cn.vonce.sql.enumerate.DialectMode.STRICT) {
+                    throw sqlFun.buildException(common.getSqlBeanMeta());
+                } else if (mode == cn.vonce.sql.enumerate.DialectMode.WARN) {
+                    // WARN 模式：输出到 stderr（注：生产环境应通过 SLF4J 输出，但 core 零依赖）
+                    System.err.println("[FlexSQL WARN] SqlFun." + checkResult
+                            + " 在当前方言 " + common.getSqlBeanMeta().getDbType()
+                            + " 不被支持，仍按主方言 SQL 生成（数据库层面可能炸语法错误）。");
+                }
+                // OFF：放行
+            }
+        }
         StringBuilder fun = new StringBuilder();
         fun.append(sqlFun.getFunName());
         fun.append(SqlConstant.BEGIN_BRACKET);
-        if (sqlFun.getValues() != null && sqlFun.getValues().length > 0) {
-            for (Object value : sqlFun.getValues()) {
-                fun.append(SqlBeanUtil.getActualValue(common, value));
-                fun.append(SqlConstant.COMMA);
+        Object[] funValues = sqlFun.getValues();
+        if (funValues != null && funValues.length > 0) {
+            // 参数分隔符：默认 ", "；CAST/EXTRACT/POSITION 等标准语法用 " "（见 SqlFun#spaceSeparated）
+            String separator = sqlFun.getSeparator();
+            if (separator == null || separator.isEmpty()) {
+                separator = SqlConstant.COMMA;
             }
-            fun.deleteCharAt(fun.length() - SqlConstant.COMMA.length());
+            for (Object value : funValues) {
+                fun.append(SqlBeanUtil.getActualValue(common, value));
+                fun.append(separator);
+            }
+            // 去掉最后一个分隔符：用 setLength 精确截断，避免 ", " 只删逗号、留下尾随空格（如 md5('x' )）
+            fun.setLength(fun.length() - separator.length());
         }
         fun.append(SqlConstant.END_BRACKET);
+        String windowSpec = getWindowSpec(common, sqlFun);
+        if (windowSpec != null) {
+            fun.append(windowSpec);
+        }
         return fun.toString();
+    }
+
+    /**
+     * 获取窗口函数 OVER 子句
+     *
+     * @param common 通用上下文（Select / Update 等）
+     * @param sqlFun 函数
+     * @return OVER (PARTITION BY ... ORDER BY ... [frame])，非窗口函数返回 null
+     */
+    public static String getWindowSpec(Common common, SqlFun sqlFun) {
+        if (sqlFun == null || !sqlFun.hasWindow()) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(SqlConstant.OVER);
+        sb.append(SqlConstant.BEGIN_BRACKET);
+        boolean hasContent = false;
+        if (!sqlFun.getPartitionByList().isEmpty()) {
+            sb.append(SqlConstant.PARTITION_BY);
+            for (int i = 0; i < sqlFun.getPartitionByList().size(); i++) {
+                sb.append(SqlBeanUtil.getTableFieldFullName(common, sqlFun.getPartitionByList().get(i)));
+                sb.append(SqlConstant.COMMA);
+            }
+            sb.deleteCharAt(sb.length() - SqlConstant.COMMA.length());
+            hasContent = true;
+        }
+        if (!sqlFun.getOrderByList().isEmpty()) {
+            if (hasContent) {
+                sb.append(SqlConstant.SPACES);
+            }
+            sb.append(SqlConstant.ORDER_BY);
+            for (int i = 0; i < sqlFun.getOrderByList().size(); i++) {
+                Order order = sqlFun.getOrderByList().get(i);
+                sb.append(SqlBeanUtil.getTableFieldFullName(common, order.getColumn()));
+                sb.append(SqlConstant.SPACES);
+                sb.append(order.getSqlSort().name());
+                sb.append(SqlConstant.SPACES);
+            }
+            // 去除排序部分末尾多余空格
+            int len = sb.length();
+            while (len > 0 && sb.charAt(len - 1) == ' ') {
+                sb.deleteCharAt(len - 1);
+                len--;
+            }
+            hasContent = true;
+        }
+        if (StringUtil.isNotEmpty(sqlFun.getFrame())) {
+            if (hasContent) {
+                sb.append(SqlConstant.SPACES);
+            }
+            sb.append(sqlFun.getFrame());
+        }
+        sb.append(SqlConstant.END_BRACKET);
+        return sb.toString();
     }
 
     /**
@@ -1730,16 +1938,30 @@ public class SqlBeanUtil {
 
     /**
      * 获得实体类对应的常量类
+     * <p>常量类由注解处理器生成在 {@code <实体类所在包>.sql} 包下，顶层类为 {@code User$}，
+     * 嵌套类会把嵌套层级用下划线拍平为 {@code Outer_Inner$}（见 {@code SqlConstantProcessor}）。</p>
      *
      * @param clazz
      * @return
      * @throws ClassNotFoundException
      */
     public static Class<?> getConstantClass(Class<?> clazz) {
-        String name = clazz.getName();
-        String constantClassName = name.substring(0, name.indexOf(clazz.getSimpleName())) + "sql." + clazz.getSimpleName() + "$";
+        // 收集嵌套层级上的简单类名，如 Outer.Inner → [Outer, Inner]
+        List<String> simpleNames = new ArrayList<>();
+        Class<?> current = clazz;
+        while (current != null) {
+            simpleNames.add(current.getSimpleName());
+            current = current.getEnclosingClass();
+        }
+        Collections.reverse(simpleNames);
+        StringBuilder constantClassName = new StringBuilder();
+        Package clazzPackage = clazz.getPackage();
+        if (clazzPackage != null && StringUtil.isNotEmpty(clazzPackage.getName())) {
+            constantClassName.append(clazzPackage.getName()).append(".");
+        }
+        constantClassName.append("sql.").append(String.join("_", simpleNames)).append("$");
         try {
-            return Class.forName(constantClassName);
+            return Class.forName(constantClassName.toString());
         } catch (ClassNotFoundException e) {
             logger.warning("ClassNotFoundException [" + e.getMessage() + "]");
         }

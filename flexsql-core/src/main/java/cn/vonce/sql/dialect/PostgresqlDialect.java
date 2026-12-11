@@ -2,21 +2,27 @@ package cn.vonce.sql.dialect;
 
 import cn.vonce.sql.annotation.SqlJSON;
 import cn.vonce.sql.bean.Alter;
+import cn.vonce.sql.bean.Column;
 import cn.vonce.sql.bean.ColumnInfo;
 import cn.vonce.sql.bean.Select;
 import cn.vonce.sql.bean.Table;
+import cn.vonce.sql.bean.Upsert;
 import cn.vonce.sql.config.SqlBeanMeta;
 import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.enumerate.AlterType;
 import cn.vonce.sql.enumerate.JavaMapPostgresqlType;
 import cn.vonce.sql.enumerate.JdbcType;
+import cn.vonce.sql.enumerate.LockType;
+import cn.vonce.sql.enumerate.LockWaitMode;
 import cn.vonce.sql.exception.SqlBeanException;
+import cn.vonce.sql.helper.SqlHelper;
 import cn.vonce.sql.uitls.SqlBeanUtil;
 import cn.vonce.sql.uitls.StringUtil;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
  * Postgresql方言
@@ -26,6 +32,8 @@ import java.util.List;
  * @date 2024/4/16 10:15
  */
 public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
+
+    private static final Logger logger = Logger.getLogger(PostgresqlDialect.class.getName());
 
     @Override
     public JavaMapPostgresqlType getType(Field field) {
@@ -235,6 +243,87 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
         sqlSb.append(pageParam[1]);
         sqlSb.append(SqlConstant.OFFSET);
         sqlSb.append(pageParam[0]);
+    }
+
+    @Override
+    public void appendLockClause(StringBuilder sqlSb, Select select) {
+        LockType lockType = select.getLockType();
+        if (lockType == null || lockType == LockType.NONE) {
+            return;
+        }
+        int major = select.getSqlBeanMeta().getDatabaseMajorVersion();
+        int minor = select.getSqlBeanMeta().getDatabaseMinorVersion();
+        // PostgreSQL 9.5+ 支持 NOWAIT / SKIP LOCKED；FOR UPDATE / FOR SHARE 全版本支持
+        String base;
+        if (lockType == LockType.FOR_UPDATE) {
+            base = "FOR UPDATE";
+        } else if (lockType == LockType.FOR_SHARE) {
+            base = "FOR SHARE";
+        } else {
+            return;
+        }
+        StringBuilder lockSb = new StringBuilder();
+        lockSb.append(SqlConstant.SPACES).append(base);
+        // PostgreSQL 的 FOR UPDATE / FOR SHARE OF 接受【表名/别名】
+        List<String> ofTables = select.getLockOfTables();
+        if (ofTables != null && !ofTables.isEmpty()) {
+            lockSb.append(" OF ").append(String.join(", ", ofTables));
+        } else if (select.getLockOfColumns() != null && !select.getLockOfColumns().isEmpty()) {
+            logger.warning("PostgreSQL 的 OF 子句需要【表名/别名】，ofColumns(...) 已被忽略；请改用 of(表名...)");
+        }
+        // 等待模式
+        LockWaitMode waitMode = select.getLockWaitMode();
+        if (waitMode == LockWaitMode.NOWAIT || waitMode == LockWaitMode.SKIP_LOCKED) {
+            // NOWAIT / SKIP LOCKED 需 PostgreSQL 9.5+，版本未知（major=0）时按已支持处理
+            if (major > 0 && (major < 9 || (major == 9 && minor < 5))) {
+                logger.warning("当前 PostgreSQL 版本（" + major + "." + minor
+                        + "）不支持 " + (waitMode == LockWaitMode.NOWAIT ? "NOWAIT" : "SKIP LOCKED")
+                        + "（需 9.5+），已忽略该锁子句");
+                return;
+            }
+            lockSb.append(waitMode == LockWaitMode.NOWAIT ? " NOWAIT" : " SKIP LOCKED");
+        }
+        sqlSb.append(lockSb);
+    }
+
+    @Override
+    public void appendUpsertSuffix(StringBuilder sqlSb, Upsert<?> upsert, List<String> fieldNames, List<String> valueRows) {
+        String escape = SqlBeanUtil.getEscape(upsert);
+        boolean toUpper = SqlBeanUtil.isToUpperCase(upsert);
+        if (upsert.isDoNothing()) {
+            sqlSb.append(SqlConstant.ON_CONFLICT);
+            if (upsert.getConflictColumns() != null && !upsert.getConflictColumns().isEmpty()) {
+                sqlSb.append(SqlConstant.BEGIN_BRACKET)
+                        .append(String.join(SqlConstant.COMMA, escapeConflict(upsert, escape, toUpper)))
+                        .append(SqlConstant.END_BRACKET);
+            }
+            sqlSb.append(SqlConstant.DO_NOTHING);
+            return;
+        }
+        if (upsert.getConflictColumns() == null || upsert.getConflictColumns().isEmpty()) {
+            logger.warning("PostgreSQL 的 ON CONFLICT DO UPDATE 必须指定冲突列（onConflict），已忽略 UPSERT 后缀，降级为普通 INSERT");
+            return;
+        }
+        List<String> assigns = SqlHelper.buildUpsertAssignments(upsert, fieldNames, "",
+                col -> SqlConstant.EXCLUDED + SqlConstant.POINT + col);
+        if (assigns.isEmpty()) {
+            logger.warning("UPSERT 未指定任何更新项，PostgreSQL 下已忽略 DO UPDATE，降级为普通 INSERT");
+            return;
+        }
+        sqlSb.append(SqlConstant.ON_CONFLICT);
+        sqlSb.append(SqlConstant.BEGIN_BRACKET)
+                .append(String.join(SqlConstant.COMMA, escapeConflict(upsert, escape, toUpper)))
+                .append(SqlConstant.END_BRACKET);
+        sqlSb.append(SqlConstant.DO_UPDATE_SET);
+        sqlSb.append(String.join(SqlConstant.COMMA, assigns));
+    }
+
+    private static List<String> escapeConflict(Upsert<?> upsert, String escape, boolean toUpper) {
+        List<String> list = new ArrayList<>();
+        for (Column c : upsert.getConflictColumns()) {
+            list.add(escape + c.getName(toUpper) + escape);
+        }
+        return list;
     }
 
     @Override

@@ -32,7 +32,7 @@
     <!-- 版本信息 -->
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <flexsql.version>1.7.2</flexsql.version>
+        <flexsql.version>1.8.0-beta3</flexsql.version>
         <com.esotericsoftware.version>1.11.9</com.esotericsoftware.version>
         <servlet-api.version>4.0.1</servlet-api.version>
         <spring.version>4.1.2.RELEASE</spring.version>
@@ -118,7 +118,7 @@
 
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-spring</artifactId>
-    <version>1.7.2</version>
+    <version>1.8.0-beta3</version>
     <packaging>jar</packaging>
 
     <dependencies>
@@ -187,6 +187,13 @@
             <groupId>junit</groupId>
             <artifactId>junit</artifactId>
             <version>${junit}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- 仅测试用：为「插入并回填自增id」提供真实数据库回归验证 -->
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>2.1.214</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

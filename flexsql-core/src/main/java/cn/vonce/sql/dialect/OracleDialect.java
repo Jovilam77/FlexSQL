@@ -2,22 +2,29 @@ package cn.vonce.sql.dialect;
 
 import cn.vonce.sql.annotation.SqlJSON;
 import cn.vonce.sql.bean.Alter;
+import cn.vonce.sql.bean.Column;
 import cn.vonce.sql.bean.ColumnInfo;
 import cn.vonce.sql.bean.Select;
 import cn.vonce.sql.bean.Table;
+import cn.vonce.sql.bean.Upsert;
 import cn.vonce.sql.config.SqlBeanMeta;
 import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.enumerate.AlterDifference;
 import cn.vonce.sql.enumerate.AlterType;
 import cn.vonce.sql.enumerate.JavaMapOracleType;
 import cn.vonce.sql.enumerate.JdbcType;
+import cn.vonce.sql.enumerate.LockType;
+import cn.vonce.sql.enumerate.LockWaitMode;
 import cn.vonce.sql.exception.SqlBeanException;
+import cn.vonce.sql.helper.SqlHelper;
 import cn.vonce.sql.uitls.SqlBeanUtil;
 import cn.vonce.sql.uitls.StringUtil;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
  * Oracle方言
@@ -27,6 +34,8 @@ import java.util.List;
  * @date 2024/4/16 10:13
  */
 public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
+
+    private static final Logger logger = Logger.getLogger(OracleDialect.class.getName());
 
     @Override
     public JavaMapOracleType getType(Field field) {
@@ -180,15 +189,90 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
         if (select.isCount()) {
             return;
         }
+        // Oracle 的 ROWNUM 分页外层包裹非 key-preserving，FOR UPDATE 不能作用于外层；
+        // 因此将行锁子句注入到最内层查询（直接作用于基表，保持 key-preserving），
+        // 外层 ROWNUM 仍负责 offset/limit 分页。
+        String innerLock = buildLockClause(select);
         String sql = sqlSb.toString();
         sqlSb.setLength(0);
         sqlSb.append(SqlConstant.SELECT + SqlConstant.ALL + SqlConstant.FROM + SqlConstant.BEGIN_BRACKET);
         sqlSb.append(SqlConstant.SELECT + SqlConstant.TB + SqlConstant.POINT + SqlConstant.ALL + SqlConstant.COMMA + SqlConstant.ROWNUM + SqlConstant.RN + SqlConstant.FROM + SqlConstant.BEGIN_BRACKET);
         sqlSb.append(sql);
+        if (innerLock != null) {
+            sqlSb.append(innerLock);
+        }
         sqlSb.append(SqlConstant.END_BRACKET + SqlConstant.TB + SqlConstant.WHERE + SqlConstant.ROWNUM + SqlConstant.LESS_THAN_OR_EQUAL_TO);
         sqlSb.append(pageParam[1]);
         sqlSb.append(SqlConstant.END_BRACKET + SqlConstant.WHERE + SqlConstant.RN + SqlConstant.GREATER_THAN);
         sqlSb.append(pageParam[0]);
+    }
+
+    @Override
+    public void appendLockClause(StringBuilder sqlSb, Select select) {
+        // 分页路径已在最内层查询注入行锁，避免重复追加
+        if (sqlSb.toString().toUpperCase().contains(" FOR UPDATE")) {
+            return;
+        }
+        String lock = buildLockClause(select);
+        if (lock != null) {
+            sqlSb.append(lock);
+        }
+    }
+
+    /**
+     * 构建 Oracle 行锁子句文本（含版本门控）。
+     * <p>
+     * - FOR UPDATE：所有 Oracle 版本均支持；
+     * - FOR SHARE：Oracle 不支持（仅支持 FOR UPDATE），返回 null 并由内部告警；
+     * - NOWAIT：所有 Oracle 版本均支持；
+     * - SKIP LOCKED：需 Oracle 11g R1（major >= 11），
+     *   版本未探测（major=0，未做数据库元数据探测）时按已支持处理直接下发。
+     * 不支持时返回 null（由调用方跳过，并已在内部告警）。
+     *
+     * @param select 查询对象
+     * @return 行锁子句（含前导空格），无锁或不支持时返回 null
+     */
+    private String buildLockClause(Select select) {
+        LockType lockType = select.getLockType();
+        if (lockType == null || lockType == LockType.NONE) {
+            return null;
+        }
+        String base;
+        if (lockType == LockType.FOR_UPDATE) {
+            base = "FOR UPDATE";
+        } else if (lockType == LockType.FOR_SHARE) {
+            // Oracle 不支持 FOR SHARE（共享行锁），仅支持 FOR UPDATE
+            logger.warning("Oracle 不支持 FOR SHARE（共享行锁），已忽略该锁子句（仅支持 FOR UPDATE）");
+            return null;
+        } else {
+            return null;
+        }
+        StringBuilder lockSb = new StringBuilder();
+        lockSb.append(SqlConstant.SPACES).append(base);
+        // Oracle 的 FOR UPDATE OF 要求【列名】（语法为 FOR UPDATE OF [[owner.]table.]column），
+        // 传表名（如 FOR UPDATE OF d_user）会报 ORA-00904: invalid identifier。
+        // 故这里只接受 ofColumns(...)；若用户误用 of(表名)，告警并忽略 OF 子句（退化为锁所有表，更安全）。
+        List<String> ofColumns = select.getLockOfColumns();
+        if (ofColumns != null && !ofColumns.isEmpty()) {
+            lockSb.append(" OF ").append(String.join(", ", ofColumns));
+        } else if (select.getLockOfTables() != null && !select.getLockOfTables().isEmpty()) {
+            logger.warning("Oracle 的 FOR UPDATE OF 需要【列名】而非表名，of(...) 已被忽略；请改用 ofColumns(列名...)");
+        }
+        LockWaitMode waitMode = select.getLockWaitMode();
+        if (waitMode == LockWaitMode.NOWAIT) {
+            lockSb.append(" NOWAIT");
+        } else if (waitMode == LockWaitMode.SKIP_LOCKED) {
+            int major = select.getSqlBeanMeta().getDatabaseMajorVersion();
+            // Oracle 自 11g R1 (11.1) 起正式支持 SKIP LOCKED；
+            // 版本未探测（major=0）时按已支持处理直接下发
+            if (major > 0 && major < 11) {
+                logger.warning("当前数据库（" + select.getSqlBeanMeta().getDbType().name() + " " + major
+                        + "）不支持 SKIP LOCKED（需 Oracle 11g+），已忽略该锁子句");
+                return null;
+            }
+            lockSb.append(" SKIP LOCKED");
+        }
+        return lockSb.toString();
     }
 
     @Override
@@ -210,6 +294,90 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
     @Override
     public String getDropSchemaSql(SqlBeanMeta sqlBeanMeta, String schemaName) {
         return null;
+    }
+
+    @Override
+    public boolean useRecursiveKeyword() {
+        return false;
+    }
+
+    @Override
+    public boolean useMergeForUpsert() {
+        return true;
+    }
+
+    /**
+     * 构造 Oracle 的 UPSERT（以 MERGE INTO 实现）。
+     * <p>
+     * Oracle 没有 INSERT ... ON CONFLICT 语法，故用 {@code MERGE INTO t T USING (...) SRC ON (...) ...} 表达。
+     * USING 源为多行 {@code SELECT <cells> FROM dual} 经 {@code UNION ALL} 拼接的派生表；
+     * ON 匹配条件优先取 {@code onConflict} 指定的列，未指定时回退到主键。
+     *
+     * @param upsert      UPSERT 对象
+     * @param tableName   目标表名（已按本方言格式化）
+     * @param fieldNames  已转义的列名列表
+     * @param valueRows   每行值表达式列表，元素形如 {@code (v1, v2, ...)}
+     * @param valueCells  每行的值单元列表（与 fieldNames 一一对应）
+     * @return 完整 MERGE SQL；无法生成（如缺匹配列）时返回 null 交由调用方降级
+     */
+    @Override
+    public String buildMergeSql(Upsert<?> upsert, String tableName, List<String> fieldNames,
+                                List<String> valueRows, List<List<String>> valueCells) {
+        String escape = SqlBeanUtil.getEscape(upsert);
+        boolean toUpper = SqlBeanUtil.isToUpperCase(upsert);
+        // 构造 USING 源：每行 SELECT <cell> AS <field> FROM dual，多行用 UNION ALL 连接
+        StringBuilder sourceSql = new StringBuilder();
+        for (int r = 0; r < valueCells.size(); r++) {
+            List<String> cells = valueCells.get(r);
+            if (r > 0) {
+                sourceSql.append(SqlConstant.UNION_ALL_SPACE);
+            }
+            sourceSql.append(SqlConstant.SELECT);
+            for (int c = 0; c < cells.size(); c++) {
+                sourceSql.append(cells.get(c)).append(SqlConstant.SPACES).append(SqlConstant.AS).append(fieldNames.get(c));
+                if (c < cells.size() - 1) {
+                    sourceSql.append(SqlConstant.COMMA);
+                }
+            }
+            sourceSql.append(SqlConstant.FROM_DUAL);
+        }
+        // ON 匹配条件：冲突列优先，否则回退主键
+        String onClause = buildMergeOnClause(upsert, escape, toUpper);
+        if (onClause == null) {
+            return null;
+        }
+        return SqlHelper.buildMergeSql(upsert, tableName, fieldNames, sourceSql.toString(), onClause);
+    }
+
+    /**
+     * 构造 MERGE 的 ON 匹配条件（T.col = SRC.col）。
+     * 优先使用 {@code onConflict} 指定的列；未指定时回退到实体类主键。
+     *
+     * @return ON 条件文本（如 T."id" = SRC."id"）；无可用匹配列时返回 null
+     */
+    private String buildMergeOnClause(Upsert<?> upsert, String escape, boolean toUpper) {
+        List<Column> conflict = upsert.getConflictColumns();
+        if (conflict == null || conflict.isEmpty()) {
+            // 未显式指定冲突列，回退到主键
+            try {
+                Field idField = SqlBeanUtil.getIdField(upsert.getBeanClass());
+                conflict = Collections.singletonList(SqlBeanUtil.getColumnByField(idField, upsert.getBeanClass()));
+            } catch (SqlBeanException e) {
+                logger.warning("UPSERT 未指定 onConflict 且无法解析主键，无法生成 MERGE 的 ON 匹配条件（" + e.getMessage() + "），已降级为普通 INSERT");
+                return null;
+            }
+        }
+        StringBuilder on = new StringBuilder();
+        for (int i = 0; i < conflict.size(); i++) {
+            String col = escape + conflict.get(i).getName(toUpper) + escape;
+            on.append("T").append(SqlConstant.POINT).append(col)
+                    .append(SqlConstant.EQUAL_TO)
+                    .append("SRC").append(SqlConstant.POINT).append(col);
+            if (i < conflict.size() - 1) {
+                on.append(SqlConstant.AND);
+            }
+        }
+        return on.toString();
     }
 
 }

@@ -4,18 +4,23 @@ import cn.vonce.sql.annotation.SqlJSON;
 import cn.vonce.sql.bean.Alter;
 import cn.vonce.sql.bean.Select;
 import cn.vonce.sql.bean.Table;
+import cn.vonce.sql.bean.Upsert;
 import cn.vonce.sql.config.SqlBeanMeta;
 import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.enumerate.AlterType;
 import cn.vonce.sql.enumerate.DbType;
 import cn.vonce.sql.enumerate.JavaMapMySqlType;
+import cn.vonce.sql.enumerate.LockType;
+import cn.vonce.sql.enumerate.LockWaitMode;
 import cn.vonce.sql.exception.SqlBeanException;
+import cn.vonce.sql.helper.SqlHelper;
 import cn.vonce.sql.uitls.SqlBeanUtil;
 import cn.vonce.sql.uitls.StringUtil;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.logging.Logger;
 
 /**
  * Mysql方言
@@ -25,6 +30,8 @@ import java.util.List;
  * @date 2024/4/16 9:41
  */
 public class MysqlDialect extends AbstractDialect<JavaMapMySqlType> {
+
+    private static final Logger logger = Logger.getLogger(MysqlDialect.class.getName());
 
     @Override
     public JavaMapMySqlType getType(Field field) {
@@ -169,6 +176,72 @@ public class MysqlDialect extends AbstractDialect<JavaMapMySqlType> {
         sqlSb.append(pageParam[0]);
         sqlSb.append(SqlConstant.COMMA);
         sqlSb.append(pageParam[1]);
+    }
+
+    @Override
+    public void appendLockClause(StringBuilder sqlSb, Select select) {
+        LockType lockType = select.getLockType();
+        if (lockType == null || lockType == LockType.NONE) {
+            return;
+        }
+        int major = select.getSqlBeanMeta().getDatabaseMajorVersion();
+        // MySQL 8.0+ 支持 FOR SHARE / NOWAIT / SKIP LOCKED；5.x 仅支持 FOR UPDATE
+        String base;
+        if (lockType == LockType.FOR_UPDATE) {
+            base = "FOR UPDATE";
+        } else if (lockType == LockType.FOR_SHARE) {
+            if (major > 0 && major < 8) {
+                logger.warning("当前数据库（" + select.getSqlBeanMeta().getDbType().name() + " " + major
+                        + "）不支持 FOR SHARE（需 MySQL 8.0+），已忽略该锁子句");
+                return;
+            }
+            base = "FOR SHARE";
+        } else {
+            return;
+        }
+        StringBuilder lockSb = new StringBuilder();
+        lockSb.append(SqlConstant.SPACES).append(base);
+        // MySQL 8.0+ 的 FOR UPDATE / FOR SHARE OF 接受【表名/别名】（有别名时必须用别名）
+        List<String> ofTables = select.getLockOfTables();
+        if (ofTables != null && !ofTables.isEmpty()) {
+            lockSb.append(" OF ").append(String.join(", ", ofTables));
+        } else if (select.getLockOfColumns() != null && !select.getLockOfColumns().isEmpty()) {
+            logger.warning("MySQL 的 OF 子句需要【表名/别名】，ofColumns(...) 已被忽略；请改用 of(表名...)");
+        }
+        // 等待模式
+        LockWaitMode waitMode = select.getLockWaitMode();
+        if (waitMode == LockWaitMode.NOWAIT) {
+            if (major > 0 && major < 8) {
+                logger.warning("当前数据库（" + select.getSqlBeanMeta().getDbType().name() + " " + major
+                        + "）不支持 NOWAIT（需 MySQL 8.0+），已忽略该锁子句");
+                return;
+            }
+            lockSb.append(" NOWAIT");
+        } else if (waitMode == LockWaitMode.SKIP_LOCKED) {
+            if (major > 0 && major < 8) {
+                logger.warning("当前数据库（" + select.getSqlBeanMeta().getDbType().name() + " " + major
+                        + "）不支持 SKIP LOCKED（需 MySQL 8.0+），已忽略该锁子句");
+                return;
+            }
+            lockSb.append(" SKIP LOCKED");
+        }
+        sqlSb.append(lockSb);
+    }
+
+    @Override
+    public void appendUpsertSuffix(StringBuilder sqlSb, Upsert<?> upsert, List<String> fieldNames, List<String> valueRows) {
+        if (upsert.isDoNothing()) {
+            // MySQL 无原生 DO NOTHING，已在 SqlHelper.buildUpsertSql 中切换为 INSERT IGNORE，此处不再追加后缀
+            return;
+        }
+        List<String> assigns = SqlHelper.buildUpsertAssignments(upsert, fieldNames, "",
+                col -> SqlConstant.VALUES_FUNC + SqlConstant.BEGIN_BRACKET + col + SqlConstant.END_BRACKET);
+        if (assigns.isEmpty()) {
+            logger.warning("UPSERT 未指定任何更新项（setAll/set/doNothing），MySQL 下已忽略 ON DUPLICATE KEY UPDATE，降级为普通 INSERT");
+            return;
+        }
+        sqlSb.append(SqlConstant.ON_DUPLICATE_KEY_UPDATE);
+        sqlSb.append(String.join(SqlConstant.COMMA, assigns));
     }
 
     @Override

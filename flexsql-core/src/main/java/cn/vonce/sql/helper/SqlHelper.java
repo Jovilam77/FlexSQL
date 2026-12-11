@@ -10,10 +10,13 @@ import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.dialect.SqlDialect;
 import cn.vonce.sql.enumerate.*;
 import cn.vonce.sql.exception.SqlBeanException;
+import cn.vonce.sql.provider.DynSchemaContextHolder;
+import cn.vonce.sql.provider.TenantContextHolder;
 import cn.vonce.sql.uitls.SqlBeanUtil;
 
 import java.lang.reflect.Field;
 import java.util.*;
+import java.util.function.Function;
 import java.util.logging.Logger;
 
 /**
@@ -36,6 +39,8 @@ public class SqlHelper {
      */
     public static String buildSelectSql(Select select) {
         SqlBeanUtil.check(select);
+        // 动态Schema（多租户）：渲染期统一解析（主表 FROM 与 UNION 子查询均复用），非法则抛异常
+        String dynSchema = resolveDynamicSchema();
         StringBuilder sqlSb = new StringBuilder();
         Integer[] pageParam = null;
         String orderSql = orderBySql(select);
@@ -46,10 +51,14 @@ public class SqlHelper {
             pageParam = pageParam(select);
         }
 
-        //方言分页前缀（在SELECT关键字之前插入）
+        //方言分页前缀（在SELECT关键字之前插入，如SQL Server的 SELECT ALL FROM ( 外层包裹）
         if (pageParam != null) {
             dialect.appendPageBeforePrefix(sqlSb, select, orderSql, pageParam);
         }
+
+        // CTE（WITH 子句）前缀，必须位于 SELECT 关键字之前，且在分页外层包裹之外
+        // （SQL Server 分页用 insert(0, "SELECT ALL FROM (") 前置包裹，CTE 需在其外，故在本行前置于 0）
+        dialect.appendCtePrefix(sqlSb, select);
 
         //标准Sql
         sqlSb.append(select.isDistinct() ? SqlConstant.SELECT_DISTINCT : SqlConstant.SELECT);
@@ -59,19 +68,72 @@ public class SqlHelper {
             dialect.appendPageAfterSelect(sqlSb, select, orderSql, pageParam);
         }
 
+        // 是否含 UNION / UNION ALL 分支。count 查询同样需要保留分支，否则分页总数只统计主查询。
+        boolean hasUnionBranches = select.getUnionSelects() != null && !select.getUnionSelects().isEmpty();
+        // count + union：内层必须渲染原始列（而不是 COUNT(*)），再由最外层包一层 COUNT(*)，
+        // 与 count+distinct 的包裹方式同构；否则会退化成「两个 COUNT(*) 的 UNION」→ 返回多行而非总数。
+        boolean countOverUnion = select.isCount() && hasUnionBranches && !select.isDistinct();
+
         //标准Sql
-        if (select.isCount() && !select.isDistinct()) {
+        if (select.isCount() && !select.isDistinct() && !countOverUnion) {
             sqlSb.append(SqlConstant.COUNT + SqlConstant.BEGIN_BRACKET + SqlConstant.ALL + SqlConstant.END_BRACKET);
         } else {
             sqlSb.append(column(select));
         }
-        sqlSb.append(SqlConstant.FROM);
-        sqlSb.append(SqlBeanUtil.fromFullName(select.getTable().getSchema(), select.getTable().getName(), select.getTable().getAlias(), select));
-        sqlSb.append(joinSql(select));
-        sqlSb.append(whereSql(select, null));
+        if (!select.isNoFrom()) {
+            sqlSb.append(SqlConstant.FROM);
+            String baseSchema = dynSchema != null ? dynSchema : select.getTable().getSchema();
+            sqlSb.append(SqlBeanUtil.fromFullName(baseSchema, select.getTable().getName(), select.getTable().getAlias(), select));
+            // 表级锁提示（如 SQL Server 的 WITH (UPDLOCK, READPAST)），紧贴主表名之后注入
+            dialect.appendTableHint(sqlSb, select);
+            // RIGHT / FULL JOIN 的「行保留侧」租户条件不能放进 ON（不匹配行仍会被保留，导致其它租户行泄漏），
+            // 由 joinSql 收集后并入外层 WHERE
+            StringBuilder joinTenantWhere = new StringBuilder();
+            sqlSb.append(joinSql(select, dialect, joinTenantWhere));
+            String where = whereSql(select, null);
+            if (joinTenantWhere.length() > 0) {
+                if (where.isEmpty()) {
+                    sqlSb.append(SqlConstant.WHERE);
+                    sqlSb.append(joinTenantWhere);
+                } else {
+                    sqlSb.append(where);
+                    sqlSb.append(SqlConstant.AND);
+                    sqlSb.append(joinTenantWhere);
+                }
+            } else {
+                sqlSb.append(where);
+            }
+        }
         String groupBySql = groupBySql(select);
         sqlSb.append(groupBySql);
         sqlSb.append(havingSql(select));
+        // UNION / UNION ALL 子查询：必须紧接主体 SELECT、位于 ORDER BY / 分页 / 行锁之前。
+        // 原实现把它们放在 ORDER BY/LIMIT/行锁之后，会生成
+        //   "... WHERE ... ORDER BY x LIMIT 0,10 FOR UPDATE UNION SELECT ..."
+        // → MySQL 报 Incorrect usage of UNION and ORDER BY/LIMIT，PostgreSQL 报 syntax error at or near "UNION"。
+        // ORDER BY / LIMIT / OFFSET 按 SQL 标准语义属于整条 UNION 结果，故排在所有分支之后；
+        // 分支只有在自身带 ORDER BY/分页/行锁时才补括号（SQLite 的复合查询 grammar 不接受带括号的操作数）。
+        // 关联子查询主表同样覆盖动态 schema（与 setSchema 主表逻辑一致，纯渲染期覆盖）
+        if (hasUnionBranches) {
+            for (int i = 0; i < select.getUnionSelects().size(); i++) {
+                Select unionSelect = select.getUnionSelects().get(i);
+                if (unionSelect.getSqlBeanMeta() == null) {
+                    unionSelect.setSqlBeanMeta(select.getSqlBeanMeta());
+                }
+                if (dynSchema != null && unionSelect.getTable() != null) {
+                    unionSelect.getTable().setSchema(dynSchema);
+                }
+                boolean wrap = needsUnionBranchParens(unionSelect);
+                sqlSb.append(select.getUnionAlls().get(i) ? SqlConstant.UNION_ALL : SqlConstant.UNION);
+                if (wrap) {
+                    sqlSb.append(SqlConstant.BEGIN_BRACKET);
+                }
+                sqlSb.append(SqlHelper.buildSelectSql(unionSelect));
+                if (wrap) {
+                    sqlSb.append(SqlConstant.END_BRACKET);
+                }
+            }
+        }
         if (!select.isCount()) {
             sqlSb.append(orderSql);
         }
@@ -79,12 +141,45 @@ public class SqlHelper {
         if (pageParam != null) {
             dialect.appendPageSuffix(sqlSb, select, orderSql, pageParam);
         }
+        //行锁子句（必须在 LIMIT/OFFSET 之后、COUNT 包裹之前追加；count 查询不加锁）
+        if (!select.isCount()) {
+            if (hasUnionBranches && select.getLockType() != null && select.getLockType() != LockType.NONE) {
+                // PostgreSQL 明确禁止 FOR UPDATE/FOR SHARE 与 UNION 同用；MySQL 也无法对 UNION 结果加锁。
+                // 直接忽略锁子句，避免生成必然报错的 SQL。
+                logger.warning("UNION 查询不支持行锁（FOR UPDATE / FOR SHARE），已忽略该锁子句");
+            } else {
+                dialect.appendLockClause(sqlSb, select);
+            }
+        }
         //标准Sql 如果是克隆的select则为分页时的count
-        if ((select.isCount() && select.isDistinct()) || (select.isCount() && StringUtil.isNotEmpty(groupBySql))) {
+        if ((select.isCount() && select.isDistinct())
+                || (select.isCount() && StringUtil.isNotEmpty(groupBySql))
+                || countOverUnion) {
             sqlSb.insert(0, SqlConstant.SELECT + SqlConstant.COUNT + SqlConstant.BEGIN_BRACKET + SqlConstant.ALL + SqlConstant.END_BRACKET + SqlConstant.FROM + SqlConstant.BEGIN_BRACKET);
             sqlSb.append(SqlConstant.END_BRACKET + SqlConstant.AS + SqlConstant.T);
         }
         return sqlSb.toString();
+    }
+
+    /**
+     * UNION 分支是否需要括号包裹。
+     * <p>SQL 标准规定 ORDER BY / LIMIT 只能出现在整条复合查询的末尾，但各数据库对「分支自带
+     * ORDER BY / LIMIT」的容忍度不同：MySQL / PostgreSQL 接受 {@code (SELECT ... ORDER BY ...)}，
+     * 而 SQLite 的复合查询 grammar 只允许 {@code select-core} 作为操作数，完全不允许括号。
+     * 因此只在分支自身确实带排序 / 分页 / 行锁时才加括号，其余情况输出最朴素的 {@code a UNION b} 形式，
+     * 保证 SQLite 也能通过。</p>
+     *
+     * @param unionSelect UNION 分支
+     * @return 是否需要括号包裹
+     */
+    private static boolean needsUnionBranchParens(Select unionSelect) {
+        if (unionSelect == null) {
+            return false;
+        }
+        boolean hasOrder = unionSelect.getOrderBy() != null && !unionSelect.getOrderBy().isEmpty();
+        boolean hasPage = unionSelect.getPage() != null;
+        boolean hasLock = unionSelect.getLockType() != null && unionSelect.getLockType() != LockType.NONE;
+        return hasOrder || hasPage || hasLock;
     }
 
     /**
@@ -381,12 +476,17 @@ public class SqlHelper {
     /**
      * 返回innerJoin语句
      *
-     * @param select
-     * @return
+     * @param select         查询对象
+     * @param dialect        方言
+     * @param deferredWhere  OUT 参数：无法放进 ON 的租户条件（RIGHT/FULL JOIN 的行保留侧），
+     *                       由调用方并入外层 WHERE；不需要时传 null
+     * @return JOIN 子句
      */
-    private static String joinSql(Select select) {
+    private static String joinSql(Select select, SqlDialect dialect, StringBuilder deferredWhere) {
         StringBuilder joinSql = new StringBuilder();
         if (select != null && select.getJoin().size() != 0) {
+            // 动态Schema（多租户）优先级最高，覆盖关联表 schema（与 setSchema 主表逻辑一致）
+            String dynSchema = resolveDynamicSchema();
             for (int i = 0; i < select.getJoin().size(); i++) {
                 Join join = select.getJoin().get(i);
                 switch (join.getJoinType()) {
@@ -403,10 +503,13 @@ public class SqlHelper {
                         joinSql.append(SqlConstant.FULL_JOIN);
                         break;
                 }
-                String schema = join.getSchema();
+                // 关联表 schema：动态 schema 存在时覆盖（注解 join / 流式 join 均覆盖）
+                String schema = dynSchema != null ? dynSchema : join.getSchema();
                 String tableName = join.getTableName();
                 String tableAlias = join.getTableAlias();
                 joinSql.append(SqlBeanUtil.fromFullName(schema, tableName, tableAlias, select));
+                // 表级锁提示同样紧贴每个 join 表名之后注入
+                dialect.appendTableHint(joinSql, select);
                 joinSql.append(SqlConstant.ON);
                 if (join.on() != null && join.on().getDataList().size() > 0) {
                     joinSql.append(simpleConditionHandle(select, join.on().getDataList()));
@@ -425,9 +528,72 @@ public class SqlHelper {
                         joinSql.append(SqlConstant.SPACES);
                     }
                 }
+                // 关联表行级多租户隔离。放置位置取决于该关联表是否为「行保留侧」：
+                //   - INNER / LEFT JOIN：关联表是非保留侧，条件放 ON 既完成过滤、又不破坏保留侧的行（放 WHERE 反而会退化成内连接语义）；
+                //   - RIGHT JOIN：关联表是保留侧；ON 只决定匹配与否，不匹配的关联表行仍会保留（左表列补 NULL），
+                //     其它租户的行会因此出现在结果里 → 必须并入外层 WHERE 才能真正过滤；
+                //   - FULL JOIN：两侧都是保留侧，同理必须放 WHERE。
+                String joinTenantSql = joinTenantCondition(join, select);
+                if (!joinTenantSql.isEmpty()) {
+                    boolean preservingSide = join.getJoinType() == JoinType.RIGHT_JOIN
+                            || join.getJoinType() == JoinType.FULL_JOIN;
+                    if (preservingSide && deferredWhere != null) {
+                        if (deferredWhere.length() > 0) {
+                            deferredWhere.append(SqlConstant.AND);
+                        }
+                        deferredWhere.append(joinTenantSql);
+                    } else {
+                        joinSql.append(SqlConstant.AND);
+                        joinSql.append(joinTenantSql);
+                    }
+                }
             }
         }
         return joinSql.toString();
+    }
+
+    /**
+     * 解析动态Schema（多租户上下文），并做合法性校验以防 SQL 注入。
+     * 返回 null 表示未设置动态 schema。
+     */
+    private static String resolveDynamicSchema() {
+        String dynSchema = DynSchemaContextHolder.getSchema();
+        if (StringUtil.isEmpty(dynSchema)) {
+            return null;
+        }
+        if (!SqlBeanUtil.isValidSqlIdentifier(dynSchema)) {
+            throw new SqlBeanException("非法的动态Schema名称（可能存在SQL注入风险）：" + dynSchema);
+        }
+        return dynSchema;
+    }
+
+    /**
+     * 关联表租户隔离条件：仅对 @SqlJoin 关联实体（joinClass 可内省 @SqlTenantId）生效，
+     * 在 ON 子句追加 (joinAlias.tenant_id = <上下文租户>)，与主表 tenantCondition 同构。
+     * 流式裸表 join 无实体类（joinClass 为 null），不追加。
+     */
+    private static String joinTenantCondition(Join join, Select select) {
+        Class<?> clazz = join.getJoinClass();
+        if (clazz == null || !SqlBeanUtil.checkTenant(clazz)) {
+            return "";
+        }
+        Object tenantId = TenantContextHolder.getTenantId();
+        if (tenantId == null) {
+            return "";
+        }
+        Field tenantField = SqlBeanUtil.getTenantField(clazz);
+        if (tenantField == null) {
+            return "";
+        }
+        SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
+        String columnName = SqlBeanUtil.getTableFieldName(tenantField, sqlTable);
+        StringBuilder sb = new StringBuilder();
+        sb.append(SqlConstant.BEGIN_BRACKET);
+        sb.append(SqlBeanUtil.getTableFieldFullName(select, join.getTableAlias(), columnName));
+        sb.append(SqlConstant.EQUAL_TO);
+        sb.append(SqlBeanUtil.getSqlValue(select, tenantId));
+        sb.append(SqlConstant.END_BRACKET);
+        return sb.toString();
     }
 
     /**
@@ -444,7 +610,7 @@ public class SqlHelper {
         StringBuilder sql = new StringBuilder();
         appendInsertPrefix(sql, insert, objectList);
         StringBuilder fieldSql = new StringBuilder();
-        List<String> valueSqlList = buildInsertValues(insert, objectList, fieldList, fieldSql);
+        List<String> valueSqlList = buildInsertValues(insert, objectList, fieldList, fieldSql, null, null);
         assembleInsertBody(sql, tableName, fieldSql, valueSqlList, insert, objectList);
         return sql.toString();
     }
@@ -462,16 +628,19 @@ public class SqlHelper {
 
     /**
      * 构建字段SQL和值SQL列表（选择Bean模式或Column模式）
+     * <p>
+     * fieldNames / valueCells 可为 null：传入时分别收集「已转义列名列表」与「每行值单元列表」，供 UPSERT 复用。
      */
     private static List<String> buildInsertValues(Insert insert, List<?> objectList,
-                                                  List<Field> fieldList, StringBuilder fieldSql) {
+                                                  List<Field> fieldList, StringBuilder fieldSql,
+                                                  List<String> fieldNames, List<List<String>> valueCells) {
         StringBuilder valueSql = new StringBuilder();
         List<String> valueSqlList = new ArrayList<>();
         if (objectList != null && !objectList.isEmpty()) {
             SqlTable sqlTable = SqlBeanUtil.getSqlTable(insert.getBeanClass());
-            buildBeanValues(insert, objectList, fieldList, sqlTable, fieldSql, valueSql, valueSqlList);
+            buildBeanValues(insert, objectList, fieldList, sqlTable, fieldSql, valueSql, valueSqlList, fieldNames, valueCells);
         } else {
-            buildColumnValues(insert, fieldSql, valueSql, valueSqlList);
+            buildColumnValues(insert, fieldSql, valueSql, valueSqlList, fieldNames, valueCells);
         }
         return valueSqlList;
     }
@@ -481,10 +650,12 @@ public class SqlHelper {
      */
     private static void buildBeanValues(Insert insert, List<?> objectList, List<Field> fieldList,
                                         SqlTable sqlTable, StringBuilder fieldSql,
-                                        StringBuilder valueSql, List<String> valueSqlList) {
+                                        StringBuilder valueSql, List<String> valueSqlList,
+                                        List<String> fieldNames, List<List<String>> valueCells) {
         for (int i = 0; i < objectList.size(); i++) {
             //每次必须清空
             valueSql.delete(0, valueSql.length());
+            List<String> rowCells = valueCells != null ? new ArrayList<>() : null;
             //只有在循环第一遍的时候才会处理
             if (i == 0) {
                 fieldSql.append(SqlConstant.BEGIN_BRACKET);
@@ -512,6 +683,9 @@ public class SqlHelper {
                     if (sqlId == null || (sqlId != null && sqlId.type() != IdType.AUTO)) {
                         fieldSql.append(tableFieldName);
                         fieldSql.append(SqlConstant.COMMA);
+                        if (fieldNames != null) {
+                            fieldNames.add(tableFieldName);
+                        }
                     }
                 }
                 if (sqlId != null && sqlId.type() == IdType.AUTO) {
@@ -521,29 +695,50 @@ public class SqlHelper {
                 if (sqlJSON != null) {
                     value = SqlBeanUtil.getJSONValue(sqlJSON, value);
                 }
+                // 租户字段：始终以上下文租户ID覆盖，业务层不可指定租户（防止越权写入）
+                if (field.isAnnotationPresent(SqlTenantId.class)) {
+                    Object ctxTenant = TenantContextHolder.getTenantId();
+                    if (ctxTenant != null) {
+                        String tenantCell = SqlBeanUtil.getSqlValue(insert, ctxTenant, jdbcType);
+                        valueSql.append(tenantCell);
+                        valueSql.append(SqlConstant.COMMA);
+                        if (rowCells != null) {
+                            rowCells.add(tenantCell);
+                        }
+                        continue;
+                    }
+                }
+                String cell;
                 //如果此字段为id且需要生成唯一id
                 if (sqlId != null && sqlId.type() != IdType.AUTO && sqlId.type() != IdType.NORMAL) {
                     if (StringUtil.isEmpty(value)) {
                         value = insert.getSqlBeanMeta().getSqlBeanConfig().getUniqueIdProcessor().uniqueId(sqlId.type());
                         ReflectUtil.instance().set(objectList.get(i).getClass(), objectList.get(i), field.getName(), value);
                     }
-                    valueSql.append(SqlBeanUtil.getSqlValue(insert, value, jdbcType));
+                    cell = SqlBeanUtil.getSqlValue(insert, value, jdbcType);
                 } else if (field.isAnnotationPresent(SqlLogically.class) && value == null) {
                     //如果标识逻辑删除的字段为空则自动填充
                     Object defaultValue = SqlBeanUtil.assignInitialValue(SqlBeanUtil.getEntityClassFieldType(field));
-                    valueSql.append(SqlBeanUtil.getSqlValue(insert, defaultValue, jdbcType));
+                    cell = SqlBeanUtil.getSqlValue(insert, defaultValue, jdbcType);
                     ReflectUtil.instance().set(objectList.get(i).getClass(), objectList.get(i), field.getName(), field.getType() == Boolean.class || field.getType() == boolean.class ? false : 0);
                 } else if (value == null && sqlDefaultValue != null && (sqlDefaultValue.with() == FillWith.INSERT || sqlDefaultValue.with() == FillWith.TOGETHER)) {
                     Object defaultValue = SqlHelper.setDefaultValue(objectList.get(i).getClass(), objectList.get(i), field);
-                    valueSql.append(SqlBeanUtil.getSqlValue(insert, defaultValue, jdbcType));
+                    cell = SqlBeanUtil.getSqlValue(insert, defaultValue, jdbcType);
                 } else {
-                    valueSql.append(SqlBeanUtil.getSqlValue(insert, value, jdbcType));
+                    cell = SqlBeanUtil.getSqlValue(insert, value, jdbcType);
                 }
+                valueSql.append(cell);
                 valueSql.append(SqlConstant.COMMA);
+                if (rowCells != null) {
+                    rowCells.add(cell);
+                }
             }
             valueSql.deleteCharAt(valueSql.length() - SqlConstant.COMMA.length());
             valueSql.append(SqlConstant.END_BRACKET);
             valueSqlList.add(valueSql.toString());
+            if (rowCells != null) {
+                valueCells.add(rowCells);
+            }
             //只有在循环第一遍的时候才会处理
             if (i == 0) {
                 fieldSql.deleteCharAt(fieldSql.length() - SqlConstant.COMMA.length());
@@ -556,7 +751,8 @@ public class SqlHelper {
      * Column模式：从显式指定的列和值列表构建字段SQL和值SQL
      */
     private static void buildColumnValues(Insert insert, StringBuilder fieldSql,
-                                          StringBuilder valueSql, List<String> valueSqlList) {
+                                          StringBuilder valueSql, List<String> valueSqlList,
+                                          List<String> fieldNames, List<List<String>> valueCells) {
         List<Column> columnList = insert.getColumnList();
         List<List<Object>> valuesList = insert.getValuesList();
         if (columnList == null || columnList.size() == 0) {
@@ -567,7 +763,11 @@ public class SqlHelper {
         }
         fieldSql.append(SqlConstant.BEGIN_BRACKET);
         for (int i = 0; i < columnList.size(); i++) {
-            fieldSql.append(SqlBeanUtil.getTableFieldName(insert, columnList.get(i).getName()));
+            String tableFieldName = SqlBeanUtil.getTableFieldName(insert, columnList.get(i).getName());
+            fieldSql.append(tableFieldName);
+            if (fieldNames != null) {
+                fieldNames.add(tableFieldName);
+            }
             if (i < columnList.size() - 1) {
                 fieldSql.append(SqlConstant.COMMA);
             }
@@ -580,16 +780,226 @@ public class SqlHelper {
             if (valueList.size() != columnList.size()) {
                 throw new SqlBeanException("指定Insert的value数量与column数量不一致");
             }
+            List<String> rowCells = valueCells != null ? new ArrayList<>() : null;
             valueSql.append(SqlConstant.BEGIN_BRACKET);
             for (int j = 0; j < valueList.size(); j++) {
-                valueSql.append(SqlBeanUtil.getSqlValue(insert, valueList.get(j)));
+                String cell = SqlBeanUtil.getSqlValue(insert, valueList.get(j));
+                valueSql.append(cell);
+                if (rowCells != null) {
+                    rowCells.add(cell);
+                }
                 if (j < columnList.size() - 1) {
                     valueSql.append(SqlConstant.COMMA);
                 }
             }
             valueSql.append(SqlConstant.END_BRACKET);
             valueSqlList.add(valueSql.toString());
+            if (rowCells != null) {
+                valueCells.add(rowCells);
+            }
         }
+    }
+
+    /**
+     * UPSERT 解析结果（字段名与值单元），供 INSERT 系方言后缀与 MERGE 系方言整句构造复用
+     */
+    private static class InsertParts {
+        String tableName;
+        List<String> fieldNames;          // 已按方言转义的列名
+        List<String> valueRows;           // 每行值表达式，元素形如 (v1, v2, ...)
+        List<List<String>> valueCells;    // 每行的值单元列表（MERGE 源构造用）
+    }
+
+    /**
+     * 解析 UPSERT 的字段名与值（复用 INSERT 的字段/值构建逻辑）
+     */
+    private static InsertParts buildUpsertParts(Upsert<?> upsert) {
+        InsertParts parts = new InsertParts();
+        // 解析目标表名：优先取显式 setTable，未设置时回退到实体类 @SqlTable 注解
+        Table table = upsert.getTable();
+        if (table == null || StringUtil.isEmpty(table.getName())) {
+            table = SqlBeanUtil.getTable(upsert.getBeanClass());
+        }
+        parts.tableName = SqlBeanUtil.getTableName(table, upsert);
+        List<?> objectList = upsert.getBean();
+        List<Field> fieldList = objectList != null && !objectList.isEmpty()
+                ? SqlBeanUtil.getBeanAllField(upsert.getBeanClass()) : null;
+        StringBuilder fieldSql = new StringBuilder();
+        parts.fieldNames = new ArrayList<>();
+        parts.valueCells = new ArrayList<>();
+        parts.valueRows = buildInsertValues(upsert, objectList, fieldList, fieldSql, parts.fieldNames, parts.valueCells);
+        return parts;
+    }
+
+    /**
+     * 生成 UPSERT（存在则更新，不存在则插入）SQL 语句
+     * <p>
+     * 按方言分派：
+     * - INSERT 系（MySQL / PostgreSQL / SQLite）：{@code INSERT ...} + {@code appendUpsertSuffix} 后缀；
+     * - MERGE 系（Oracle / SQL Server）：由 {@code buildMergeSql} 直接产出完整 MERGE 语句。
+     *
+     * @param upsert UPSERT 对象
+     * @return UPSERT SQL
+     */
+    public static String buildUpsertSql(Upsert<?> upsert) {
+        SqlBeanUtil.check(upsert);
+        InsertParts parts = buildUpsertParts(upsert);
+        DbType dbType = upsert.getSqlBeanMeta().getDbType();
+        SqlDialect dialect = dbType.getSqlDialect();
+
+        if (dialect.useMergeForUpsert()) {
+            String mergeSql = dialect.buildMergeSql(upsert, parts.tableName, parts.fieldNames, parts.valueRows, parts.valueCells);
+            if (mergeSql != null) {
+                return mergeSql;
+            }
+            // 方言未实现 MERGE 时降级为普通 INSERT，避免产生无效 SQL
+            logger.warning("方言 " + dbType.name() + " 声明使用 MERGE 但未实现 buildMergeSql，UPSERT 降级为普通 INSERT");
+        }
+
+        // INSERT 系方言：INSERT INTO t (cols) VALUES (...)[, (...)] + 后缀
+        StringBuilder sql = new StringBuilder();
+        boolean doNothing = upsert.isDoNothing();
+        if ((dbType == DbType.MySQL || dbType == DbType.MariaDB) && doNothing) {
+            // MySQL 无 DO NOTHING，用 INSERT IGNORE 表达「冲突则跳过」
+            sql.append("INSERT IGNORE INTO ");
+        } else {
+            sql.append(SqlConstant.INSERT_INTO);
+        }
+        sql.append(parts.tableName);
+        sql.append(SqlConstant.BEGIN_BRACKET);
+        sql.append(String.join(SqlConstant.COMMA, parts.fieldNames));
+        sql.append(SqlConstant.END_BRACKET);
+        sql.append(SqlConstant.VALUES);
+        sql.append(String.join(SqlConstant.COMMA, parts.valueRows));
+        dialect.appendUpsertSuffix(sql, upsert, parts.fieldNames, parts.valueRows);
+        return sql.toString();
+    }
+
+    /**
+     * 构建 UPSERT 冲突时的更新赋值片段（形如 "col = expr"，未用逗号连接）。
+     * <p>
+     * 三种来源的赋值都会被纳入：
+     * - 字面量：{@code set(col, value)} → {@code targetPrefix + col = <value>}
+     * - 引用待插入值：{@code setAll()}（排除冲突列）/ {@code set(col)} → {@code targetPrefix + col = refExpr(col)}
+     *
+     * @param upsert       UPSERT 对象
+     * @param fieldNames   已转义列名（用于 setAll 排除冲突列的判断）
+     * @param targetPrefix 更新目标前缀（INSERT 系为空串；MERGE 系为 "T." 等）
+     * @param refExpr      引用「待插入值」的表达式生成器（传入已转义列名，返回如 VALUES(col) / EXCLUDED.col / SRC.col）
+     * @return 赋值片段列表
+     */
+    public static List<String> buildUpsertAssignments(Upsert<?> upsert, List<String> fieldNames,
+                                              String targetPrefix, Function<String, String> refExpr) {
+        List<String> assigns = new ArrayList<>();
+        String escape = SqlBeanUtil.getEscape(upsert);
+        boolean toUpper = SqlBeanUtil.isToUpperCase(upsert);
+        // 1) 显式字面量赋值（用户显式声明的目标列，不做过滤）
+        for (SetInfo setInfo : upsert.getUpdateSetList()) {
+            String col = escape + setInfo.getName(toUpper) + escape;
+            Object val = SqlBeanUtil.getActualValue(upsert, setInfo.getValue());
+            assigns.add(targetPrefix + col + SqlConstant.EQUAL_TO + val);
+        }
+        // 2) 需以「待插入值」更新的列
+        Set<String> refCols = new LinkedHashSet<>();
+        if (upsert.isUpdateAll()) {
+            List<String> conflictEscaped = new ArrayList<>();
+            for (Column c : upsert.getConflictColumns()) {
+                conflictEscaped.add(escape + c.getName(toUpper) + escape);
+            }
+            for (String f : fieldNames) {
+                if (!conflictEscaped.contains(f)) {
+                    refCols.add(f);
+                }
+            }
+        }
+        for (Column c : upsert.getReferenceColumns()) {
+            refCols.add(escape + c.getName(toUpper) + escape);
+        }
+        // 3) 过滤只读审计字段与租户字段（口径与常规 UPDATE 的 SET 子句一致，见 setSql）。
+        //    否则 setAll() 会生成 create_by = SRC.create_by / create_time = SRC.create_time，
+        //    导致每次 upsert 已存在的行都覆盖创建人/创建时间，并可能写入租户列。
+        Set<String> skipped = upsertSkippedRefColumns(upsert, escape, toUpper);
+        for (String f : refCols) {
+            if (skipped.contains(f)) {
+                continue;
+            }
+            assigns.add(targetPrefix + f + SqlConstant.EQUAL_TO + refExpr.apply(f));
+        }
+        return assigns;
+    }
+
+    /**
+     * 收集 UPSERT 冲突更新分支中应跳过的列（返回已转义的列名，便于与 fieldNames 直接比较）。
+     * <p>只读审计字段（{@code @SqlDefaultValue(readonly = true)}）与租户字段（{@code @SqlTenantId}）
+     * 不应被「待插入值」覆盖，与 {@link #setSql(Update)} 中常规 UPDATE 的过滤口径保持一致。</p>
+     *
+     * @param upsert  UPSERT 对象
+     * @param escape  转义符
+     * @param toUpper 是否转大写
+     * @return 应跳过的已转义列名集合；无实体类信息时返回空集合
+     */
+    private static Set<String> upsertSkippedRefColumns(Upsert<?> upsert, String escape, boolean toUpper) {
+        Set<String> skipped = new LinkedHashSet<>();
+        Class<?> beanClass = upsert.getBeanClass();
+        if (beanClass == null) {
+            return skipped;
+        }
+        Table table = SqlBeanUtil.getTable(beanClass);
+        SqlTable sqlTable = SqlBeanUtil.getSqlTable(beanClass);
+        for (Field field : SqlBeanUtil.getBeanAllField(beanClass)) {
+            if (SqlBeanUtil.isIgnore(field)) {
+                continue;
+            }
+            SqlDefaultValue sqlDefaultValue = field.getAnnotation(SqlDefaultValue.class);
+            boolean readonly = sqlDefaultValue != null && sqlDefaultValue.readonly();
+            boolean tenant = field.isAnnotationPresent(SqlTenantId.class);
+            if (!readonly && !tenant) {
+                continue;
+            }
+            Column column = SqlBeanUtil.getTableColumn(field, table, sqlTable);
+            if (column != null) {
+                skipped.add(escape + column.getName(toUpper) + escape);
+            }
+        }
+        return skipped;
+    }
+
+    /**
+     * 组装完整 MERGE 语句（Oracle / SQL Server 等 MERGE 系方言通用）。
+     * <p>
+     * sourceSql 已是完整的 USING 源表达式（含别名），由方言自行构造。
+     *
+     * @param upsert      UPSERT 对象（用于判断是否 doNothing / 取更新项）
+     * @param tableName   目标表名
+     * @param fieldNames  已转义列名
+     * @param sourceSql   USING 源表达式（含别名）
+     * @param onClause    ON 匹配条件（如 T."id" = SRC."id"）
+     * @return 完整 MERGE SQL
+     */
+    public static String buildMergeSql(Upsert<?> upsert, String tableName, List<String> fieldNames,
+                               String sourceSql, String onClause) {
+        StringBuilder sql = new StringBuilder();
+        sql.append(SqlConstant.MERGE_INTO).append(tableName).append(SqlConstant.SPACES).append("T")
+                .append(SqlConstant.USING).append(SqlConstant.BEGIN_BRACKET).append(sourceSql).append(SqlConstant.END_BRACKET);
+        sql.append(SqlConstant.ON).append(SqlConstant.BEGIN_BRACKET).append(onClause).append(SqlConstant.END_BRACKET);
+        // WHEN MATCHED THEN UPDATE SET ...
+        if (!upsert.isDoNothing()) {
+            List<String> assigns = buildUpsertAssignments(upsert, fieldNames, "T" + SqlConstant.POINT,
+                    col -> "SRC" + SqlConstant.POINT + col);
+            if (!assigns.isEmpty()) {
+                sql.append(SqlConstant.WHEN_MATCHED).append(String.join(SqlConstant.COMMA, assigns));
+            }
+        }
+        // WHEN NOT MATCHED THEN INSERT (fields) VALUES (SRC.f, ...)
+        sql.append(SqlConstant.WHEN_NOT_MATCHED).append(SqlConstant.BEGIN_BRACKET)
+                .append(String.join(SqlConstant.COMMA, fieldNames)).append(SqlConstant.END_BRACKET)
+                .append(SqlConstant.VALUES).append(SqlConstant.BEGIN_BRACKET);
+        List<String> insertVals = new ArrayList<>();
+        for (String f : fieldNames) {
+            insertVals.add("SRC" + SqlConstant.POINT + f);
+        }
+        sql.append(String.join(SqlConstant.COMMA, insertVals)).append(SqlConstant.END_BRACKET);
+        return sql.toString();
     }
 
     /**
@@ -652,6 +1062,14 @@ public class SqlHelper {
                 SqlDefaultValue sqlDefaultValue = field.getAnnotation(SqlDefaultValue.class);
                 SqlVersion sqlVersion = field.getAnnotation(SqlVersion.class);
                 SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
+                // 只读审计字段（如 createTime / createBy）：UPDATE 的 SET 子句中跳过，防止业务层误改创建信息
+                if (sqlDefaultValue != null && sqlDefaultValue.readonly()) {
+                    continue;
+                }
+                // 租户字段：UPDATE 的 SET 子句中跳过，防止业务层误改租户归属
+                if (field.isAnnotationPresent(SqlTenantId.class)) {
+                    continue;
+                }
                 if (sqlJSON != null && objectValue != null) {
                     objectValue = SqlBeanUtil.getJSONValue(sqlJSON, objectValue);
                 }
@@ -678,7 +1096,9 @@ public class SqlHelper {
                     setSql.append(SqlBeanUtil.getSqlValue(update, o));
                 } else if (sqlDefaultValue != null && (sqlDefaultValue.with() == FillWith.UPDATE_EVERYTIME || (objectValue == null && (sqlDefaultValue.with() == FillWith.UPDATE || sqlDefaultValue.with() == FillWith.TOGETHER)))) {
                     Object defaultValue = SqlHelper.setDefaultValue(bean.getClass(), bean, field);
-                    setSql.append(SqlBeanUtil.getSqlValue(update, defaultValue));
+                    // 不支持的类型 setDefaultValue 返回 null，回落到字段原值，避免把有效数据误写为 NULL
+                    Object fillValue = (defaultValue == null) ? objectValue : defaultValue;
+                    setSql.append(SqlBeanUtil.getSqlValue(update, fillValue));
                 } else {
                     setSql.append(SqlBeanUtil.getSqlValue(update, objectValue));
                 }
@@ -728,19 +1148,44 @@ public class SqlHelper {
      * @return
      */
     private static Object setDefaultValue(Class<?> clazz, Object bean, Field field) {
+        SqlDefaultValue sqlDefaultValue = field.getAnnotation(SqlDefaultValue.class);
+        Class<?> fieldType = field.getType();
+        // 注入当前操作人（createBy / updateBy 等）
+        if (sqlDefaultValue != null && sqlDefaultValue.user()) {
+            Object userValue = SqlBeanUtil.getCurrentUser(fieldType);
+            // 未注册解析器 / 解析失败时不填充，由调用方回落（UPDATE 用原值，INSERT 写 NULL，与字段本身为 null 等价）
+            if (userValue == null) {
+                return null;
+            }
+            if (SqlEnum.class.isAssignableFrom(fieldType)) {
+                SqlEnum sqlEnum = (userValue instanceof SqlEnum) ? (SqlEnum) userValue : SqlBeanUtil.matchEnum(field, userValue);
+                if (sqlEnum == null) {
+                    sqlEnum = ((SqlEnum[]) fieldType.getEnumConstants())[0];
+                }
+                ReflectUtil.instance().set(clazz, bean, field.getName(), sqlEnum);
+                return sqlEnum.getCode();
+            }
+            ReflectUtil.instance().set(clazz, bean, field.getName(), userValue);
+            return userValue;
+        }
+        // 原有逻辑：按字段类型赋予默认值
         Object defaultValue = SqlBeanUtil.assignInitialValue(SqlBeanUtil.getEntityClassFieldType(field));
-        if (SqlEnum.class.isAssignableFrom(field.getType())) {
+        if (SqlEnum.class.isAssignableFrom(fieldType)) {
             //优先根据泛型类型的默认值来匹配，匹配不到则获取第一个枚举
             SqlEnum sqlEnum = SqlBeanUtil.matchEnum(field, defaultValue);
             if (sqlEnum == null) {
-                SqlEnum[] sqlEnums = (SqlEnum[]) field.getType().getEnumConstants();
+                SqlEnum[] sqlEnums = (SqlEnum[]) fieldType.getEnumConstants();
                 sqlEnum = sqlEnums[0];
-                defaultValue = sqlEnum.getCode();
             }
             ReflectUtil.instance().set(clazz, bean, field.getName(), sqlEnum);
-        } else {
-            ReflectUtil.instance().set(clazz, bean, field.getName(), defaultValue);
+            return sqlEnum.getCode();
         }
+        // 不支持的类型（如 java.time.Instant、Android 下的 LocalDateTime 等）assignInitialValue 返回 null，
+        // 此时不覆盖已有字段值，避免 UPDATE_EVERYTIME 把有效数据误写为 NULL
+        if (defaultValue == null) {
+            return null;
+        }
+        ReflectUtil.instance().set(clazz, bean, field.getName(), defaultValue);
         return defaultValue;
     }
 
@@ -847,9 +1292,25 @@ public class SqlHelper {
      */
     private static String conditionHandle(ConditionType conditionType, Common common, String conditionString, Object[] args, Object bean, Condition condition, Wrapper wrapper) {
         StringBuilder conditionSql = new StringBuilder();
-        if (ConditionType.WHERE == conditionType && StringUtil.isBlank(conditionString)) {
-            conditionSql.append(versionCondition(common, bean));
-            conditionSql.append(logicallyDeleteCondition(common));
+        if (ConditionType.WHERE == conditionType) {
+            // 仅当未显式传入原生字符串 where 时，才自动追加乐观锁 / 逻辑删除过滤。
+            // 一旦用户调用 where(String) 传入原生 SQL，即视为其有意自行掌控过滤条件
+            // （例如主动查询已被逻辑删除的数据），框架刻意跳过上述自动条件——这是保留的「口子」。
+            // 与之相对，where(Condition) / where(Wrapper) 等类型安全条件仍会保留自动过滤。
+            // 注意：租户隔离过滤不受此影响，无论是否传入字符串 where 都始终生效。
+            if (StringUtil.isBlank(conditionString)) {
+                conditionSql.append(versionCondition(common, bean));
+                conditionSql.append(logicallyDeleteCondition(common));
+            }
+            // 行级多租户隔离：实体声明 @SqlTenantId 且当前上下文有租户ID时，强制追加 tenant_id 过滤。
+            // 与逻辑删除不同，租户过滤始终生效（无论是否显式传入 where），防止跨租户数据越权访问。
+            String tenantCond = tenantCondition(common);
+            if (tenantCond.length() > 0) {
+                if (conditionSql.length() > 0) {
+                    conditionSql.append(SqlConstant.AND);
+                }
+                conditionSql.append(tenantCond);
+            }
         }
         // 优先级1 使用条件字符串拼接
         if (StringUtil.isNotBlank(conditionString)) {
@@ -1015,6 +1476,54 @@ public class SqlHelper {
     }
 
     /**
+     * 租户隔离处理（SELECT / UPDATE / DELETE / BACKUP / COPY）
+     * <p>
+     * 若实体声明了 @SqlTenantId 字段且当前租户上下文存在，则生成 {@code (tableAlias.tenant_id = <值>)} 条件片段。
+     * 返回值不带 WHERE 关键字，由调用方在 conditionHandle 中按需用 AND 连接。
+     * <p>
+     * BACKUP / COPY 同样参与隔离：两者都会把源表数据整表/按条件搬走，若不注入租户条件会跨租户搬运数据。
+     * 注意这两者的 FROM 子句只输出表名、<b>不输出别名</b>（见 {@link #buildBackup} / {@link #buildCopy}），
+     * 因此这里使用不带限定符的列名（单表语句下不会产生歧义），避免生成 {@code alias.col} 这种必报错的引用。
+     *
+     * @param common
+     * @return 租户过滤条件片段；不满足注入条件时返回空串
+     */
+    private static String tenantCondition(Common common) {
+        Class<?> clazz = common.getBeanClass();
+        boolean supported = common instanceof Select || common instanceof Update || common instanceof Delete
+                || common instanceof Backup || common instanceof Copy;
+        if (clazz == null || !supported) {
+            return "";
+        }
+        if (common.getTable() == null) {
+            return "";
+        }
+        if (!SqlBeanUtil.checkTenant(clazz)) {
+            return "";
+        }
+        Object tenantId = TenantContextHolder.getTenantId();
+        if (tenantId == null) {
+            return "";
+        }
+        Field tenantField = SqlBeanUtil.getTenantField(clazz);
+        if (tenantField == null) {
+            return "";
+        }
+        SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
+        String columnName = SqlBeanUtil.getTableFieldName(tenantField, sqlTable);
+        // BACKUP / COPY 的 FROM 没有别名，只能使用非限定列名
+        String qualifier = (common instanceof Backup || common instanceof Copy)
+                ? null : common.getTable().getAlias();
+        StringBuilder tenantSql = new StringBuilder();
+        tenantSql.append(SqlConstant.BEGIN_BRACKET);
+        tenantSql.append(SqlBeanUtil.getTableFieldFullName(common, qualifier, columnName));
+        tenantSql.append(SqlConstant.EQUAL_TO);
+        tenantSql.append(SqlBeanUtil.getSqlValue(common, tenantId));
+        tenantSql.append(SqlConstant.END_BRACKET);
+        return tenantSql.toString();
+    }
+
+    /**
      * 获取操作符
      *
      * @param conditionInfo
@@ -1096,7 +1605,62 @@ public class SqlHelper {
      */
     private static StringBuilder valueOperator(Common common, ConditionInfo conditionInfo) {
         StringBuilder sql = new StringBuilder();
+        // EXISTS / NOT EXISTS：一元前缀操作符，操作数为子查询（Select 或原生 SQL），无左列与右值。
+        // 子查询复用 buildSelectSql 递归构建，并继承当前 sqlBeanMeta（与 UNION 子查询同源处理）。
+        SqlOperator op = conditionInfo.getSqlOperator();
+        if (op == SqlOperator.EXISTS || op == SqlOperator.NOT_EXISTS) {
+            Object operand = conditionInfo.getValue();
+            String subSql;
+            if (operand instanceof Select) {
+                Select sub = (Select) operand;
+                if (sub.getSqlBeanMeta() == null) {
+                    sub.setSqlBeanMeta(common.getSqlBeanMeta());
+                }
+                subSql = SqlHelper.buildSelectSql(sub);
+            } else if (operand instanceof RawValue) {
+                Object raw = ((RawValue) operand).getValue();
+                subSql = raw != null ? raw.toString() : "";
+            } else {
+                subSql = operand != null ? operand.toString() : "";
+            }
+            sql.append(op == SqlOperator.NOT_EXISTS ? SqlConstant.NOT_EXISTS : SqlConstant.EXISTS);
+            sql.append(SqlConstant.BEGIN_BRACKET);
+            sql.append(subSql);
+            sql.append(SqlConstant.END_BRACKET);
+            return sql;
+        }
         String operator = getOperator(conditionInfo);
+        // IN / 比较 子查询：操作数为 Select 子查询（类型安全）。
+        // 与 EXISTS 同源处理：递归 buildSelectSql 并继承 common.getSqlBeanMeta()，
+        // 自动获得租户/动态 schema 等隔离装饰（与 UNION 子查询同源）。
+        // 仅 IN / NOT IN / = / <> / > / >= / < / <= 这些可带子查询的操作符走此分支；
+        // 其余操作符（LIKE / BETWEEN / IS NULL 等）不适用子查询，继续既有逻辑。
+        if (conditionInfo.getValue() instanceof Select) {
+            SqlOperator subOp = conditionInfo.getSqlOperator();
+            boolean subqueryable = subOp == SqlOperator.IN || subOp == SqlOperator.NOT_IN
+                    || subOp == SqlOperator.EQUAL_TO || subOp == SqlOperator.NOT_EQUAL_TO
+                    || subOp == SqlOperator.GREATER_THAN || subOp == SqlOperator.GREAT_THAN_OR_EQUAL_TO
+                    || subOp == SqlOperator.LESS_THAN || subOp == SqlOperator.LESS_THAN_OR_EQUAL_TO;
+            if (subqueryable) {
+                Select sub = (Select) conditionInfo.getValue();
+                if (sub.getSqlBeanMeta() == null) {
+                    sub.setSqlBeanMeta(common.getSqlBeanMeta());
+                }
+                String subSql = SqlHelper.buildSelectSql(sub);
+                StringBuilder sb = new StringBuilder();
+                sb.append(SqlBeanUtil.getActualValue(common, conditionInfo.getColumn()));
+                sb.append(operator);
+                // IN / NOT IN 常量已含 " ("，无需重复左括号；比较操作符需显式包裹括号
+                if (subOp == SqlOperator.IN || subOp == SqlOperator.NOT_IN) {
+                    sb.append(subSql);
+                } else {
+                    sb.append(SqlConstant.BEGIN_BRACKET);
+                    sb.append(subSql);
+                    sb.append(SqlConstant.END_BRACKET);
+                }
+                return sb;
+            }
+        }
         boolean needEndBracket = false;
         Object[] betweenValues = null;
         Object value = conditionInfo.getValue();

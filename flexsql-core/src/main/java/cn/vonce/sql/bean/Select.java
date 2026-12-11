@@ -3,6 +3,8 @@ package cn.vonce.sql.bean;
 import cn.vonce.sql.define.ColumnFun;
 import cn.vonce.sql.define.SqlFun;
 import cn.vonce.sql.enumerate.JoinType;
+import cn.vonce.sql.enumerate.LockType;
+import cn.vonce.sql.enumerate.LockWaitMode;
 import cn.vonce.sql.enumerate.SqlSort;
 import cn.vonce.sql.helper.SqlHelper;
 import cn.vonce.sql.helper.Wrapper;
@@ -63,6 +65,56 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * 过滤的字段数组
      */
     private List<Column> filterColumns = new ArrayList<>();
+    /**
+     * 行锁（悲观锁）类型，默认不加锁
+     */
+    private LockType lockType = LockType.NONE;
+    /**
+     * 行锁等待模式，默认 WAIT（一直等待）
+     * <p>
+     * NOWAIT 立即返回、SKIP_LOCKED 跳过已锁行，分别由方言按版本门控支持。
+     */
+    private LockWaitMode lockWaitMode = LockWaitMode.WAIT;
+    /**
+     * 行锁作用的目标表（FOR UPDATE OF ... / FOR SHARE OF ...）
+     * <p>
+     * 为 null 时表示锁定所有涉及的表；非空时仅锁定指定表（用于多表 JOIN 场景）。
+     */
+    private List<String> lockOfTables = null;
+    /**
+     * 行锁作用的目标<b>列</b>（FOR UPDATE OF ... / FOR SHARE OF ...）
+     * <p>
+     * Oracle / DB2 的 {@code FOR UPDATE OF} 只接受<b>列名</b>，而 MySQL / PostgreSQL 接受<b>表名</b>。
+     * 为兼容两者，Select 同时提供 {@code lockOfTables} / {@code lockOfColumns} 两个入口：
+     * 由各方言自行选择读取哪一个；若用户提供了当前方言不支持的那种，方言实现会给出警告并忽略。
+     * </p>
+     */
+    private List<String> lockOfColumns = null;
+    /**
+     * CTE（WITH 子句）列表
+     */
+    private List<Cte> ctes = new ArrayList<>();
+    /**
+     * 是否递归 CTE（WITH RECURSIVE）
+     * <p>
+     * 注意：是否真正输出 RECURSIVE 关键字由各方言决定
+     * （MySQL / PostgreSQL 需要，Oracle / SQL Server 不需要）。
+     */
+    private boolean recursive;
+    /**
+     * UNION / UNION ALL 子查询集合（与 unionAlls 一一对应）
+     */
+    private List<Select> unionSelects = new ArrayList<>();
+    /**
+     * 对应每个 union 是否为 UNION ALL（true=UNION ALL，false=UNION）
+     */
+    private List<Boolean> unionAlls = new ArrayList<>();
+    /**
+     * 无 FROM 子句（如 SELECT 1、SELECT NOW()）
+     * <p>
+     * 用于 UNION 中的常量锚点（如递归 CTE 的 SELECT 1 AS n）或纯表达式查询。
+     */
+    private boolean noFrom;
     /**
      * having 条件表达式 优先级一
      */
@@ -742,6 +794,351 @@ public class Select extends CommonCondition<Select> implements Serializable {
      */
     public Condition<Select> having() {
         return havingCondition;
+    }
+
+    /**
+     * 获取行锁类型
+     *
+     * @return 行锁类型，默认 {@link LockType#NONE}
+     */
+    public LockType getLockType() {
+        return lockType;
+    }
+
+    /**
+     * 设置行锁类型
+     *
+     * @param lockType 行锁类型
+     * @return
+     */
+    public Select lockType(LockType lockType) {
+        this.lockType = lockType;
+        return this;
+    }
+
+    /**
+     * 获取行锁等待模式
+     *
+     * @return 等待模式，默认 {@link LockWaitMode#WAIT}
+     */
+    public LockWaitMode getLockWaitMode() {
+        return lockWaitMode;
+    }
+
+    /**
+     * 设置行锁等待模式
+     *
+     * @param lockWaitMode 等待模式
+     * @return
+     */
+    public Select lockWaitMode(LockWaitMode lockWaitMode) {
+        this.lockWaitMode = lockWaitMode;
+        return this;
+    }
+
+    /**
+     * 获取行锁作用的目标表列表（FOR ... OF ...）
+     *
+     * @return 目标表名集合，为 null 时锁定所有涉及的表
+     */
+    public List<String> getLockOfTables() {
+        return lockOfTables;
+    }
+
+    /**
+     * 设置行锁作用的目标表列表
+     *
+     * @param lockOfTables 目标表名集合
+     */
+    public void setLockOfTables(List<String> lockOfTables) {
+        this.lockOfTables = lockOfTables;
+    }
+
+    /**
+     * 获取行锁作用的列列表（Oracle / DB2 的 {@code FOR UPDATE OF column}）
+     *
+     * @return 目标列名集合，为 null 时不限定列
+     */
+    public List<String> getLockOfColumns() {
+        return lockOfColumns;
+    }
+
+    /**
+     * 设置行锁作用的列列表（Oracle / DB2）
+     *
+     * @param lockOfColumns 目标列名集合
+     */
+    public void setLockOfColumns(List<String> lockOfColumns) {
+        this.lockOfColumns = lockOfColumns;
+    }
+
+    /**
+     * 设置行锁为 FOR UPDATE（悲观行锁）
+     * <p>
+     * 对已读取的行加排他锁，直到当前事务结束。适用于 MySQL / MariaDB / PostgreSQL / Oracle 等主流数据库。
+     *
+     * @return
+     */
+    public Select forUpdate() {
+        this.lockType = LockType.FOR_UPDATE;
+        return this;
+    }
+
+    /**
+     * 设置行锁为 FOR UPDATE SKIP LOCKED（跳过已被锁定的行，避免并发等待）
+     * <p>
+     * 等价于 {@code forUpdate().skipLocked()}。
+     * 仅 MySQL 8.0+ / MariaDB 10.3+ / PostgreSQL 9.5+ / Oracle 11g+ 支持；
+     * 低版本数据库会自动忽略该子句并输出告警。行锁子句会拼接在 ORDER BY 与 LIMIT 之后。
+     *
+     * @return
+     */
+    public Select forUpdateSkipLocked() {
+        this.lockType = LockType.FOR_UPDATE;
+        this.lockWaitMode = LockWaitMode.SKIP_LOCKED;
+        return this;
+    }
+
+    /**
+     * 设置行锁为 FOR SHARE（共享行锁 / 读锁）
+     * <p>
+     * 允许其它事务读取被锁定的行，但阻止其加排他锁或修改，适用于「读多写少」的并发控制。
+     * 仅 MySQL 8.0+ / PostgreSQL 支持；低版本数据库会自动忽略该子句并输出告警。
+     *
+     * @return
+     */
+    public Select forShare() {
+        this.lockType = LockType.FOR_SHARE;
+        return this;
+    }
+
+    /**
+     * 设置行锁为 FOR SHARE NOWAIT（共享锁且不等待）
+     * <p>
+     * 等价于 {@code forShare().nowait()}。
+     *
+     * @return
+     */
+    public Select forShareNowait() {
+        this.lockType = LockType.FOR_SHARE;
+        this.lockWaitMode = LockWaitMode.NOWAIT;
+        return this;
+    }
+
+    /**
+     * 设置行锁等待模式为 NOWAIT：获取不到锁时立即报错返回，不阻塞等待。
+     * <p>
+     * 可与 {@link #forUpdate()} / {@link #forShare()} 链式调用，例如 {@code forUpdate().nowait()}。
+     * 仅 MySQL 8.0+ / PostgreSQL 9.5+ / Oracle（全版本）/ SQL Server 支持。
+     *
+     * @return
+     */
+    public Select nowait() {
+        this.lockWaitMode = LockWaitMode.NOWAIT;
+        return this;
+    }
+
+    /**
+     * 设置行锁等待模式为 SKIP LOCKED：跳过已被其它事务锁定的行，避免并发等待。
+     * <p>
+     * 可与 {@link #forUpdate()} / {@link #forShare()} 链式调用，例如 {@code forUpdate().skipLocked()}。
+     * 仅 MySQL 8.0+ / MariaDB 10.3+ / PostgreSQL 9.5+ / Oracle 11g+ 支持。
+     *
+     * @return
+     */
+    public Select skipLocked() {
+        this.lockWaitMode = LockWaitMode.SKIP_LOCKED;
+        return this;
+    }
+
+    /**
+     * 限定行锁仅作用于指定表（{@code FOR UPDATE OF table} / {@code FOR SHARE OF table}）
+     * <p>
+     * 用于多表 JOIN 场景，仅锁定列出的表所对应的行；不调用本方法则锁定所有涉及的表。
+     * <p><b>方言差异（参数是表名/别名，不是列名）</b>：
+     * <ul>
+     *   <li>MySQL 8.0+ / PostgreSQL：接受表名/别名，本方法有效；</li>
+     *   <li>Oracle / DB2：{@code FOR UPDATE OF} 要求<b>列名</b>，本方法会被忽略并告警，请改用 {@link #ofColumns};</li>
+     *   <li>H2 / HSQLDB：没有 {@code OF} 子句，本方法会被忽略并告警（{@code FOR UPDATE} 本身仍生效）。</li>
+     * </ul>
+     *
+     * @param tables 目标表名/别名（可多个）
+     * @return
+     */
+    public Select of(String... tables) {
+        if (tables != null && tables.length > 0) {
+            this.lockOfTables = Arrays.asList(tables);
+        }
+        return this;
+    }
+
+    /**
+     * 限定行锁仅作用于指定表（{@code FOR UPDATE OF table}）
+     *
+     * @param tables 目标表名/别名集合
+     * @return
+     */
+    public Select of(List<String> tables) {
+        this.lockOfTables = tables;
+        return this;
+    }
+
+    /**
+     * 限定行锁仅作用于指定<b>列</b>所属的表（{@code FOR UPDATE OF column}），供 Oracle / DB2 使用。
+     * <p>
+     * Oracle 官方文档：{@code FOR UPDATE OF [[owner.]table.]column}，
+     * <i>Rows in a table are locked only if the FOR UPDATE OF clause refers to a column in that table</i>
+     * —— 因此对这两个库必须传<b>列名</b>而非表名（传表名会报 {@code ORA-00904: invalid identifier}）。
+     * <p>MySQL / PostgreSQL 请使用 {@link #of}（它们要求表名/别名）。
+     *
+     * @param columns 目标列名（可多个）
+     * @return
+     */
+    public Select ofColumns(String... columns) {
+        if (columns != null && columns.length > 0) {
+            this.lockOfColumns = Arrays.asList(columns);
+        }
+        return this;
+    }
+
+    /**
+     * 限定行锁仅作用于指定<b>列</b>所属的表（{@code FOR UPDATE OF column}），供 Oracle / DB2 使用。
+     *
+     * @param columns 目标列名集合
+     * @return
+     */
+    public Select ofColumns(List<String> columns) {
+        this.lockOfColumns = columns;
+        return this;
+    }
+
+    /**
+     * 添加 CTE（WITH 子句）
+     *
+     * @param ctes CTE 数组
+     * @return
+     */
+    public Select with(Cte... ctes) {
+        if (ctes != null) {
+            for (Cte cte : ctes) {
+                this.ctes.add(cte);
+            }
+        }
+        return this;
+    }
+
+    /**
+     * 添加基于 Select 子查询的 CTE
+     *
+     * @param name      CTE 名称
+     * @param subSelect 子查询
+     * @return
+     */
+    public Select with(String name, Select subSelect) {
+        this.ctes.add(new Cte(name, subSelect));
+        return this;
+    }
+
+    /**
+     * 添加基于原生 SQL 子查询的 CTE
+     *
+     * @param name   CTE 名称
+     * @param rawSql 子查询 SQL
+     * @return
+     */
+    public Select with(String name, String rawSql) {
+        this.ctes.add(new Cte(name, rawSql));
+        return this;
+    }
+
+    /**
+     * 标记为递归 CTE（WITH RECURSIVE）
+     *
+     * @return
+     */
+    public Select recursive() {
+        this.recursive = true;
+        return this;
+    }
+
+    public List<Cte> getCtes() {
+        return ctes;
+    }
+
+    public void setCtes(List<Cte> ctes) {
+        this.ctes = ctes;
+    }
+
+    public boolean isRecursive() {
+        return recursive;
+    }
+
+    public void setRecursive(boolean recursive) {
+        this.recursive = recursive;
+    }
+
+    /**
+     * 追加 UNION 子查询（去重合并）
+     *
+     * @param select 参与 UNION 的查询
+     * @return
+     */
+    public Select union(Select select) {
+        if (select != null) {
+            this.unionSelects.add(select);
+            this.unionAlls.add(false);
+        }
+        return this;
+    }
+
+    /**
+     * 追加 UNION ALL 子查询（不去重合并，性能优于 UNION）
+     *
+     * @param select 参与 UNION ALL 的查询
+     * @return
+     */
+    public Select unionAll(Select select) {
+        if (select != null) {
+            this.unionSelects.add(select);
+            this.unionAlls.add(true);
+        }
+        return this;
+    }
+
+    public List<Select> getUnionSelects() {
+        return unionSelects;
+    }
+
+    public void setUnionSelects(List<Select> unionSelects) {
+        this.unionSelects = unionSelects;
+    }
+
+    public List<Boolean> getUnionAlls() {
+        return unionAlls;
+    }
+
+    public void setUnionAlls(List<Boolean> unionAlls) {
+        this.unionAlls = unionAlls;
+    }
+
+    /**
+     * 标记本查询无 FROM 子句（如 SELECT 1、SELECT NOW()）
+     * <p>
+     * 常用于 UNION 的常量锚点（递归 CTE 的 SELECT 1 AS n）或纯表达式查询。
+     *
+     * @return
+     */
+    public Select noFrom() {
+        this.noFrom = true;
+        return this;
+    }
+
+    public boolean isNoFrom() {
+        return noFrom;
+    }
+
+    public void setNoFrom(boolean noFrom) {
+        this.noFrom = noFrom;
     }
 
     /**
