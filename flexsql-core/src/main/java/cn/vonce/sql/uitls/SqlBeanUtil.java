@@ -1127,7 +1127,15 @@ public class SqlBeanUtil {
         String single_quotation_mark = SqlConstant.SINGLE_QUOTATION_MARK;
         String sqlValue;
         WhatType whatType;
-        if (jdbcType == null) {
+        // 布尔值必须按「值」判定，不能被列类型带偏：Oracle 把 Boolean 映射成 NUMBER、
+        // SQLServer 映射成 BIT，若按列类型推断会落到 VALUE_TYPE，value.toString() 得到
+        // 裸 false / true。Oracle 21c 的 SQL 里没有 boolean 字面量，直接
+        // ORA-00904: "FALSE": 标识符无效（真库实测）。同一个字段在 WHERE 里走的是
+        // whatType(Class) -> BOOL_TYPE，渲染成 0/1 是对的，两条路径必须一致。
+        // 与下方 SqlEnum 优先取 code 同理：值的真实类型优先于元数据推断。
+        if (value instanceof Boolean) {
+            whatType = WhatType.BOOL_TYPE;
+        } else if (jdbcType == null) {
             whatType = whatType(value.getClass());
         } else {
             whatType = whatType(jdbcType);
