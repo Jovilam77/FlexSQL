@@ -66,12 +66,12 @@ public class H2Dialect extends AbstractDialect<JavaMapH2Type> {
         sql.append("WHERE (table_type = 'TABLE' OR TABLE_TYPE = 'BASE TABLE') ");
         sql.append(" AND TABLE_SCHEMA = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'PUBLIC'");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND TABLE_NAME = '" + tableName + "'");
+            sql.append(" AND TABLE_NAME = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -107,12 +107,12 @@ public class H2Dialect extends AbstractDialect<JavaMapH2Type> {
         sql.append("ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME ");
         sql.append("WHERE cl.TABLE_SCHEMA = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'PUBLIC'");
         }
         sql.append(" AND cl.TABLE_NAME = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }

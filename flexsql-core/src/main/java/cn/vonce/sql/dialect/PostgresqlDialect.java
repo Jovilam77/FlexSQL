@@ -62,12 +62,12 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
         sql.append("LEFT JOIN pg_description pd ON pd.objoid = pc.oid AND pd.objsubid = 0 ");
         sql.append("WHERE pt.schemaname = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("current_schema()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND tablename = '" + tableName + "'");
+            sql.append(" AND tablename = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -90,12 +90,12 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
         sql.append("LEFT JOIN information_schema.table_constraints tc ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = cl.table_schema ");
         sql.append("WHERE cl.table_schema = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("current_schema()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND cl.table_name = '" + tableName + "'");
+            sql.append(" AND cl.table_name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }

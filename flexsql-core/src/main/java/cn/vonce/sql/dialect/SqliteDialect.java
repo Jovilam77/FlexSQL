@@ -53,7 +53,7 @@ public class SqliteDialect extends AbstractDialect<JavaMapSqliteType> {
         sql.append("FROM sqlite_master ");
         sql.append("WHERE type='table'");
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND name = '" + tableName + "'");
+            sql.append(" AND name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -62,7 +62,7 @@ public class SqliteDialect extends AbstractDialect<JavaMapSqliteType> {
     public String getColumnListSql(SqlBeanMeta sqlBeanMeta, String schema, String tableName) {
         StringBuilder sql = new StringBuilder();
         sql.append("pragma table_info('");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("')");
         return sql.toString();
     }

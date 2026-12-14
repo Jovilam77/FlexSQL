@@ -30,3 +30,6 @@ target/*
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
+
+# 本地工作记录（含本机环境、调试过程与凭据，不得纳入版本管理）
+.workbuddy/

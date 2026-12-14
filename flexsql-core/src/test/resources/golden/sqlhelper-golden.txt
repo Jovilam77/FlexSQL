@@ -103,11 +103,11 @@ SELECT `d_user`.`id`  FROM d_user `d_user` WHERE (`d_user`.`gender` = 1) UNION A
 ---selectCte MySQL8 CTE + UNION ALL 组合---
 WITH active_users AS (SELECT `d_user`.`id`  FROM d_user `d_user` WHERE (`d_user`.`gender` = 1) UNION ALL SELECT `d_user`.`id`  FROM d_user `d_user` WHERE (`d_user`.`gender` = 0)) SELECT `d_user`.`id`  FROM active_users `active_users`
 ---upsert MySQL 单行 setAll---
-INSERT INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10000', 'jovi', 'jovi.png', '麻花疼', '1', '100' ) ON DUPLICATE KEY UPDATE `username` = VALUES(`username`), `headPortrait` = VALUES(`headPortrait`), `nickname` = VALUES(`nickname`), `gender` = VALUES(`gender`), `integral` = VALUES(`integral`)
+INSERT INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10000', 'jovi', 'jovi.png', '麻花疼', 1, 100 ) ON DUPLICATE KEY UPDATE `username` = VALUES(`username`), `headPortrait` = VALUES(`headPortrait`), `nickname` = VALUES(`nickname`), `gender` = VALUES(`gender`), `integral` = VALUES(`integral`)
 ---upsert MySQL 单行 doNothing---
-INSERT IGNORE INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10001', 'vicky', 'vicky.png', '薇琪', '0', '100' )
+INSERT IGNORE INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10001', 'vicky', 'vicky.png', '薇琪', 0, 100 )
 ---upsert MySQL 字面量+引用---
-INSERT INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10002', 'tom', 'tom.png', '汤姆', '1', '100' ) ON DUPLICATE KEY UPDATE `nickname` = '固定昵称', `headPortrait` = VALUES(`headPortrait`)
+INSERT INTO d_user(`id`, `username`, `headPortrait`, `nickname`, `gender`, `integral`)VALUES('10002', 'tom', 'tom.png', '汤姆', 1, 100 ) ON DUPLICATE KEY UPDATE `nickname` = '固定昵称', `headPortrait` = VALUES(`headPortrait`)
 ---upsert PG 单行 setAll---
 INSERT INTO d_user("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES('10003', 'lily', 'lily.png', '莉莉', 0, 100 ) ON CONFLICT ("id") DO UPDATE SET "username" = EXCLUDED."username", "headPortrait" = EXCLUDED."headPortrait", "nickname" = EXCLUDED."nickname", "gender" = EXCLUDED."gender", "integral" = EXCLUDED."integral"
 ---upsert PG 单行 doNothing---
@@ -115,13 +115,13 @@ INSERT INTO d_user("id", "username", "headPortrait", "nickname", "gender", "inte
 ---upsert SQLite 单行 setAll---
 INSERT INTO d_user("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES('10005', 'jack', 'jack.png', '杰克', 0, 100 ) ON CONFLICT ("id") DO UPDATE SET "username" = EXCLUDED."username", "headPortrait" = EXCLUDED."headPortrait", "nickname" = EXCLUDED."nickname", "gender" = EXCLUDED."gender", "integral" = EXCLUDED."integral"
 ---upsert Oracle 单行 setAll（MERGE）---
-MERGE INTO d_user T USING (SELECT '10006'  AS "id", 'rose'  AS "username", 'rose.png'  AS "headPortrait", '萝丝'  AS "nickname", '1'  AS "gender", '100'  AS "integral" FROM DUAL) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING (SELECT '10006'  AS "id", 'rose'  AS "username", 'rose.png'  AS "headPortrait", '萝丝'  AS "nickname", 1  AS "gender", 100  AS "integral" FROM DUAL) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert Oracle 单行 doNothing（MERGE）---
-MERGE INTO d_user T USING (SELECT '10007'  AS "id", 'bob'  AS "username", 'bob.png'  AS "headPortrait", '鲍勃'  AS "nickname", '0'  AS "gender", '100'  AS "integral" FROM DUAL) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING (SELECT '10007'  AS "id", 'bob'  AS "username", 'bob.png'  AS "headPortrait", '鲍勃'  AS "nickname", 0  AS "gender", 100  AS "integral" FROM DUAL) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert SQLServer 单行 setAll（MERGE）---
-MERGE INTO d_user T USING ((VALUES('10008', 'kate', 'kate.png', '凯特', '1', '100' )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING ((VALUES('10008', 'kate', 'kate.png', '凯特', 1, 100 )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert SQLServer 单行 doNothing（MERGE）---
-MERGE INTO d_user T USING ((VALUES('10009', 'neo', 'neo.png', '尼奥', '0', '100' )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING ((VALUES('10009', 'neo', 'neo.png', '尼奥', 0, 100 )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert MySQL 多行 setAll---
 INSERT INTO d_user(`id`, `username`, `nickname`, `headPortrait`, `gender`, `integral`)VALUES('20001', 'a', 'A', 'a.png', 1, 10), ('20002', 'b', 'B', 'b.png', 0, 20) ON DUPLICATE KEY UPDATE `username` = VALUES(`username`), `nickname` = VALUES(`nickname`), `headPortrait` = VALUES(`headPortrait`), `gender` = VALUES(`gender`), `integral` = VALUES(`integral`)
 ---upsert Oracle 多行 setAll（MERGE）---
@@ -129,9 +129,9 @@ MERGE INTO d_user T USING (SELECT '20003'  AS "id", 'c'  AS "username", 'C'  AS 
 ---upsert SQLServer 多行 setAll（MERGE）---
 MERGE INTO d_user T USING ((VALUES('20005', 'e', 'E', 'e.png', 1, 50), ('20006', 'f', 'F', 'f.png', 0, 60)) AS SRC ("id", "username", "nickname", "headPortrait", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."nickname" = SRC."nickname", T."headPortrait" = SRC."headPortrait", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "nickname", "headPortrait", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."nickname", SRC."headPortrait", SRC."gender", SRC."integral")
 ---upsert H2 单行 setAll（MERGE）---
-MERGE INTO d_user T USING ((VALUES('10010', 'h2a', 'h2a.png', 'H2甲', '0', '100' )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING ((VALUES('10010', 'h2a', 'h2a.png', 'H2甲', 0, 100 )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."headPortrait" = SRC."headPortrait", T."nickname" = SRC."nickname", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert H2 单行 doNothing（MERGE）---
-MERGE INTO d_user T USING ((VALUES('10011', 'h2b', 'h2b.png', 'H2乙', '1', '100' )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
+MERGE INTO d_user T USING ((VALUES('10011', 'h2b', 'h2b.png', 'H2乙', 1, 100 )) AS SRC ("id", "username", "headPortrait", "nickname", "gender", "integral")) ON (T."id" = SRC."id") WHEN NOT MATCHED THEN INSERT ("id", "username", "headPortrait", "nickname", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."headPortrait", SRC."nickname", SRC."gender", SRC."integral")
 ---upsert H2 多行 setAll（MERGE）---
 MERGE INTO d_user T USING ((VALUES('20007', 'g', 'G', 'g.png', 1, 70), ('20008', 'h', 'H', 'h.png', 0, 80)) AS SRC ("id", "username", "nickname", "headPortrait", "gender", "integral")) ON (T."id" = SRC."id") WHEN MATCHED THEN UPDATE SET T."username" = SRC."username", T."nickname" = SRC."nickname", T."headPortrait" = SRC."headPortrait", T."gender" = SRC."gender", T."integral" = SRC."integral" WHEN NOT MATCHED THEN INSERT ("id", "username", "nickname", "headPortrait", "gender", "integral")VALUES(SRC."id", SRC."username", SRC."nickname", SRC."headPortrait", SRC."gender", SRC."integral")
 ---upsert HSQLDB 单行 setAll（MERGE）---
@@ -157,12 +157,12 @@ SELECT lag(`d_user`.`nickname`, 1) OVER ( PARTITION BY `dept`   ORDER BY `d_user
 ---windowFun 5: 帧子句 ROWS BETWEEN ... AND CURRENT ROW---
 SELECT sum(`amount`) OVER ( ORDER BY `create_time` ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)  FROM d_essay `d_essay`
 ---audit INSERT---
-INSERT INTO t_audit(`name`, `create_by`, `create_time`, `update_by`, `update_time` )VALUES('测试审计', 'operator_001', '2026-09-13 00:21:06.223', NULL, NULL )
+INSERT INTO t_audit(`name`, `create_by`, `create_time`, `update_by`, `update_time` )VALUES('测试审计', 'operator_001', '<TS>', NULL, NULL )
 [断言] create_by 含 operator_001 => true
 [断言] create_time 被填充（非 NULL）=> true
 [断言] bean.createBy 已回填 => true
 ---audit UPDATE---
-UPDATE t_audit SET `id` = 1, `name` = '更新审计', `update_by` = 'operator_001', `update_time` = '2026-09-13 00:21:06.225'  WHERE (`t_audit`.`id` = 1)
+UPDATE t_audit SET `id` = 1, `name` = '更新审计', `update_by` = 'operator_001', `update_time` = '<TS>'  WHERE (`t_audit`.`id` = 1)
 [断言] readonly 的 create_by 不在 SET => true
 [断言] readonly 的 create_time 不在 SET => true
 [断言] update_by 被刷新为 operator_001 => true
