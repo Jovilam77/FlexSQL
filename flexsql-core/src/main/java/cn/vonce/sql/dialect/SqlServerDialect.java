@@ -66,13 +66,13 @@ public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
         sql.append(" AND s.name = ");
         if (StringUtil.isNotEmpty(schema)) {
             sql.append("'");
-            sql.append(schema);
+            sql.append(escapeLiteral(schema));
             sql.append("'");
         } else {
             sql.append("USER_NAME()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND t.name = '" + tableName + "'");
+            sql.append(" AND t.name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -91,9 +91,9 @@ public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
         sql.append("INNER JOIN sys.tables t ON t.object_id = syscolumns.id ");
         sql.append("INNER JOIN sys.schemas s ON s.schema_id = t.schema_id ");
         sql.append("WHERE s.name = ");
-        sql.append(StringUtil.isNotBlank(schema) ? "'" + schema + "'" : "USER_NAME()");
+        sql.append(StringUtil.isNotBlank(schema) ? "'" + escapeLiteral(schema) + "'" : "USER_NAME()");
         sql.append("AND t.name = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("') a ");
         sql.append("LEFT JOIN information_schema.key_column_usage b ON a.name = b.column_name AND a.table_name = b.table_name AND b.table_schema = a.schemaName ");
         sql.append("LEFT JOIN sys.extended_properties c ON c.major_id = a.id AND c.minor_id = a.cid ");
@@ -243,20 +243,26 @@ public class SqlServerDialect extends AbstractDialect<JavaMapSqlServerType> {
 
     @Override
     public String addRemarks(boolean isTable, Alter item, String escape) {
-        String remarks = StringUtil.isNotBlank(item.getColumnInfo().getRemarks()) ? item.getColumnInfo().getRemarks() : "''";
+        String remarks = StringUtil.isNotBlank(item.getColumnInfo().getRemarks())
+                ? escapeLiteral(item.getColumnInfo().getRemarks()) : "''";
         StringBuilder remarksSql = new StringBuilder();
         String schema = SqlConstant.DBO;
         if (StringUtil.isNotBlank(item.getTable().getSchema())) {
             schema = item.getTable().getSchema();
         }
+        // 注释文本、schema、表名、列名都以字符串字面量形式拼进 SQL，必须转义单引号，
+        // 否则注释里带 ' 会直接生成语法错误的 SQL（表/列注释来自 DDL，属于开发者输入）
+        String schemaLiteral = escapeLiteral(schema);
+        String tableLiteral = escapeLiteral(item.getTable().getName());
+        String columnLiteral = isTable ? null : escapeLiteral(item.getColumnInfo().getName());
         remarksSql.append("IF ((SELECT COUNT(*) FROM ::fn_listextendedproperty(");
-        remarksSql.append("'MS_Description', 'SCHEMA', N'" + schema + "', 'TABLE', N'" + item.getTable().getName() + (!isTable ? "', 'COLUMN', N'" + item.getColumnInfo().getName() + "'" : "', NULL, NULL"));
+        remarksSql.append("'MS_Description', 'SCHEMA', N'" + schemaLiteral + "', 'TABLE', N'" + tableLiteral + (!isTable ? "', 'COLUMN', N'" + columnLiteral + "'" : "', NULL, NULL"));
         remarksSql.append(")) > 0)");
         remarksSql.append("\n  EXEC sp_updateextendedproperty ");
-        remarksSql.append("'MS_Description', N'" + remarks + "', 'SCHEMA', N'" + schema + "', 'TABLE', N'" + item.getTable().getName() + "'" + (!isTable ? (", 'COLUMN', N'" + item.getColumnInfo().getName() + "'") : ""));
+        remarksSql.append("'MS_Description', N'" + remarks + "', 'SCHEMA', N'" + schemaLiteral + "', 'TABLE', N'" + tableLiteral + "'" + (!isTable ? (", 'COLUMN', N'" + columnLiteral + "'") : ""));
         remarksSql.append("\nELSE");
         remarksSql.append("\n  EXEC sp_addextendedproperty ");
-        remarksSql.append("'MS_Description', N'" + remarks + "', 'SCHEMA', N'" + schema + "', 'TABLE', N'" + item.getTable().getName() + "'" + (!isTable ? (", 'COLUMN', N'" + item.getColumnInfo().getName() + "'") : ""));
+        remarksSql.append("'MS_Description', N'" + remarks + "', 'SCHEMA', N'" + schemaLiteral + "', 'TABLE', N'" + tableLiteral + "'" + (!isTable ? (", 'COLUMN', N'" + columnLiteral + "'") : ""));
         remarksSql.append(SqlConstant.SEMICOLON);
         return remarksSql.toString();
     }

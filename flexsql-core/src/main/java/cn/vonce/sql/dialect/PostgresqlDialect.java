@@ -38,16 +38,18 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
     @Override
     public JavaMapPostgresqlType getType(Field field) {
         Class<?> clazz = SqlBeanUtil.getEntityClassFieldType(field);
+        // @SqlJSON 必须优先判断：Map 等类型在 JavaMapPostgresqlType 中会被 BYTEA（含 Object.class）
+        // 的宽松赋值匹配先命中，导致 JSON 字段被建成 BYTEA 列
+        SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
+        if (sqlJSON != null) {
+            return JavaMapPostgresqlType.JSON;
+        }
         for (JavaMapPostgresqlType javaType : JavaMapPostgresqlType.values()) {
             for (Class<?> thisClazz : javaType.getClasses()) {
                 if (thisClazz == clazz || thisClazz.isAssignableFrom(clazz)) {
                     return javaType;
                 }
             }
-        }
-        SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
-        if (sqlJSON != null) {
-            return JavaMapPostgresqlType.JSON;
         }
         throw new SqlBeanException(field.getDeclaringClass().getName() + "，实体类不支持此字段类型：" + clazz.getSimpleName());
     }
@@ -62,12 +64,12 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
         sql.append("LEFT JOIN pg_description pd ON pd.objoid = pc.oid AND pd.objsubid = 0 ");
         sql.append("WHERE pt.schemaname = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("current_schema()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND tablename = '" + tableName + "'");
+            sql.append(" AND tablename = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -90,12 +92,12 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
         sql.append("LEFT JOIN information_schema.table_constraints tc ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = cl.table_schema ");
         sql.append("WHERE cl.table_schema = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("current_schema()");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND cl.table_name = '" + tableName + "'");
+            sql.append(" AND cl.table_name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -224,7 +226,8 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
                 modifySql.append(SqlConstant.SET);
                 modifySql.append(SqlConstant.DEFAULT);
                 modifySql.append(SqlConstant.SPACES);
-                modifySql.append(SqlBeanUtil.getSqlValue(alter, columnInfo.getDfltValue(), jdbcType));
+                // DDL 默认值强制字面量渲染（ALTER 语句无绑定参数）
+                modifySql.append(SqlBeanUtil.getSqlValueLiteral(alter, columnInfo.getDfltValue(), jdbcType));
             } else {
                 modifySql.append(SqlConstant.SPACES + SqlConstant.DROP);
                 modifySql.append(SqlConstant.DEFAULT);

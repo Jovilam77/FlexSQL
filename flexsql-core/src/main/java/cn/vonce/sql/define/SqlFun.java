@@ -2115,8 +2115,8 @@ public class SqlFun extends Column {
     }
 
     /**
-     * 构造一个标准 SQL 窗口函数（含方言版本约束：MySQL 8.0+ / MariaDB 10.2+ / PG 9.4+ / Oracle 8i+ /
-     * SQL Server 2005+ / SQLite 3.25+；H2/Hsql/Derby/DB2 不支持）。
+     * 构造一个标准 SQL 窗口函数（含方言版本约束：MySQL 8.0+ / MariaDB 10.2+ / PG 9.4+ / Oracle /
+     * SQL Server 2005+ / SQLite 3.25+ / DB2 9.7+ / H2 2.0+；Hsql/Derby 不支持）。
      *
      * <p>所有重载方法（rowNumber/rank/denseRank/ntile/firstValue/lastValue/lag/lead/nthValue）
      * 内部都委托此方法，从而保证方言支持矩阵的一致性。</p>
@@ -2130,7 +2130,9 @@ public class SqlFun extends Column {
                 .support(DbType.Oracle)
                 .support(DbType.SQLServer, DbVersion.from(2005, 0))
                 .support(DbType.SQLite, DbVersion.from(3, 25))
-                .unsupport(DbType.DB2, DbType.H2, DbType.Hsql, DbType.Derby)
+                .support(DbType.DB2, DbVersion.from(9, 7))
+                .support(DbType.H2, DbVersion.from(2, 0))
+                .unsupport(DbType.Hsql, DbType.Derby)
                 .build());
         return f;
     }
@@ -2147,13 +2149,15 @@ public class SqlFun extends Column {
                 .support(DbType.Oracle)
                 .support(DbType.SQLServer, DbVersion.from(2012, 0))
                 .support(DbType.SQLite, DbVersion.from(3, 25))
-                .unsupport(DbType.DB2, DbType.H2, DbType.Hsql, DbType.Derby)
+                .support(DbType.DB2, DbVersion.from(9, 7))
+                .support(DbType.H2, DbVersion.from(2, 0))
+                .unsupport(DbType.Hsql, DbType.Derby)
                 .build());
         return f;
     }
 
     /**
-     * 构造 nth_value 类窗口函数（仅 MySQL 8.0+/MariaDB 10.3+/PG 11+/Oracle/SQLite 3.30+ 支持；SQL Server 不支持）。
+     * 构造 nth_value 类窗口函数（仅 MySQL 8.0+/MariaDB 10.3+/PG 11+/Oracle/SQLite 3.30+/DB2 9.7+/H2 2.0+ 支持；SQL Server、Hsql、Derby 不支持）。
      */
     private static SqlFun nthValueFunction(String name, Object[] args) {
         SqlFun f = new SqlFun(name, args);
@@ -2163,7 +2167,9 @@ public class SqlFun extends Column {
                 .support(DbType.Postgresql, DbVersion.from(11, 0))
                 .support(DbType.Oracle)
                 .support(DbType.SQLite, DbVersion.from(3, 30))
-                .unsupport(DbType.SQLServer, DbType.DB2, DbType.H2, DbType.Hsql, DbType.Derby)
+                .support(DbType.DB2, DbVersion.from(9, 7))
+                .support(DbType.H2, DbVersion.from(2, 0))
+                .unsupport(DbType.SQLServer, DbType.Hsql, DbType.Derby)
                 .build());
         return f;
     }
@@ -2190,9 +2196,7 @@ public class SqlFun extends Column {
             return null;   // 没有元数据，放行
         }
         cn.vonce.sql.enumerate.DbType dbType = sqlBeanMeta.getDbType();
-        DbVersion version = (sqlBeanMeta.getDatabaseMajorVersion() == 0 && sqlBeanMeta.getDatabaseMinorVersion() == 0)
-                ? null
-                : DbVersion.from(sqlBeanMeta.getDatabaseMajorVersion(), sqlBeanMeta.getDatabaseMinorVersion());
+        DbVersion version = resolveDbVersion(sqlBeanMeta);
         if (dialectSupport.supports(dbType, version)) {
             return null;
         }
@@ -2201,13 +2205,63 @@ public class SqlFun extends Column {
     }
 
     /**
+     * 解析用于方言支持校验的数据库版本。
+     * <p>SQL Server 的 {@link java.sql.DatabaseMetaData#getDatabaseMajorVersion()} 返回引擎主版本号
+     * （如 SQL Server 2019 返回 15），而 SQL Server 的方言/函数声明统一使用发布年份（2005/2008/2012/2016/2019）。
+     * 此处把 {@code < 100} 的引擎主版本号归一化为年份，避免真实数据库上版本门控误判
+     * （同时保留直接传入年份的语义，如手工构造元数据的场景）。</p>
+     */
+    private static DbVersion resolveDbVersion(cn.vonce.sql.config.SqlBeanMeta sqlBeanMeta) {
+        int major = sqlBeanMeta.getDatabaseMajorVersion();
+        int minor = sqlBeanMeta.getDatabaseMinorVersion();
+        if (major == 0 && minor == 0) {
+            return null;
+        }
+        if (sqlBeanMeta.getDbType() == DbType.SQLServer && major > 0 && major < 100) {
+            major = sqlServerVersionToYear(major);
+        }
+        return DbVersion.from(major, minor);
+    }
+
+    /**
+     * SQL Server 引擎主版本号 → 发布年份（未知的更新版本按最新已知年份处理）。
+     */
+    private static int sqlServerVersionToYear(int engineMajor) {
+        switch (engineMajor) {
+            case 1:
+            case 2:
+            case 3:
+            case 4:
+            case 5:
+            case 6:
+            case 7:
+            case 8:
+                return 2000;
+            case 9:
+                return 2005;
+            case 10:
+                return 2008;
+            case 11:
+                return 2012;
+            case 12:
+                return 2014;
+            case 13:
+                return 2016;
+            case 14:
+                return 2017;
+            case 15:
+                return 2019;
+            default:
+                return 2022;   // 16+（SQL Server 2022 及后续版本）
+        }
+    }
+
+    /**
      * 内部使用：构造 {@link cn.vonce.sql.exception.UnsupportedDialectException} 用于异常抛出。
      */
     public cn.vonce.sql.exception.UnsupportedDialectException buildException(cn.vonce.sql.config.SqlBeanMeta sqlBeanMeta) {
         cn.vonce.sql.enumerate.DbType dbType = sqlBeanMeta.getDbType();
-        DbVersion version = (sqlBeanMeta.getDatabaseMajorVersion() == 0 && sqlBeanMeta.getDatabaseMinorVersion() == 0)
-                ? null
-                : DbVersion.from(sqlBeanMeta.getDatabaseMajorVersion(), sqlBeanMeta.getDatabaseMinorVersion());
+        DbVersion version = resolveDbVersion(sqlBeanMeta);
         return new cn.vonce.sql.exception.UnsupportedDialectException(
                 errorLabel(),
                 dbType,

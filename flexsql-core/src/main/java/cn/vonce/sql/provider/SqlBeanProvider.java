@@ -40,8 +40,23 @@ public class SqlBeanProvider {
      * @param id
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String selectByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Object id) {
-        return selectByIdsSql(sqlBeanMeta, clazz, returnType, new Object[]{id});
+        return selectByIdSql(sqlBeanMeta, clazz, returnType, id, null);
+    }
+
+    /**
+     * 根据id条件查询（绑定参数版）
+     * <p>
+     * 值渲染为 {@code ?}，绑定值按顺序追加到 {@code bindParams}（{@code bindParams} 为 null 时
+     * 强制字面量渲染，等价于旧签名）。
+     * </p>
+     *
+     * @param bindParams 绑定参数出参列表，可为 null
+     * @return SQL
+     */
+    public static String selectByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Object id, List<Object> bindParams) {
+        return selectByIdsSql(sqlBeanMeta, clazz, returnType, new Object[]{id}, bindParams);
     }
 
     /**
@@ -53,7 +68,19 @@ public class SqlBeanProvider {
      * @param ids
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String selectByIdsSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Object... ids) {
+        return selectByIdsSql(sqlBeanMeta, clazz, returnType, ids, null);
+    }
+
+    /**
+     * 根据ids条件查询（绑定参数版）
+     *
+     * @param ids        主键数组
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String selectByIdsSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Object[] ids, List<Object> bindParams) {
         //如果returnType类与clazz的SqlTable一致，说明这两个对象指向的都是同一张表，那么returnType则继承于clazz并包装了额外的属性
         if (returnType != null && SqlBeanUtil.sqlTableIsConsistent(clazz, returnType)) {
             clazz = returnType;
@@ -67,13 +94,14 @@ public class SqlBeanProvider {
             logger.warning("Failed to build select by ID SQL: " + e.getMessage());
             return null;
         }
+        prepareBindMode(select, bindParams);
         Column column = SqlBeanUtil.getColumnByField(idField, clazz);
         if (ids.length > 1) {
             select.where().in(column, ids);
         } else {
             select.where().eq(column, ids[0]);
         }
-        return SqlHelper.buildSelectSql(select);
+        return finishBind(SqlHelper.buildSelectSql(select), select, bindParams);
     }
 
     /**
@@ -87,15 +115,28 @@ public class SqlBeanProvider {
      * @param args
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String selectBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Paging paging, String where, Object... args) {
+        return selectBySql(sqlBeanMeta, clazz, returnType, paging, where, args, null);
+    }
+
+    /**
+     * 根据条件查询（绑定参数版）
+     *
+     * @param args       where 中 {@code ?} 对应的参数
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String selectBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Paging paging, String where, Object[] args, List<Object> bindParams) {
         //如果returnType类与clazz的SqlTable一致，说明这两个对象指向的都是同一张表，那么returnType则继承于clazz并包装了额外的属性
         if (returnType != null && SqlBeanUtil.sqlTableIsConsistent(clazz, returnType)) {
             clazz = returnType;
         }
         Select select = newSelect(sqlBeanMeta, clazz, false);
+        prepareBindMode(select, bindParams);
         select.where(where, args);
         setPaging(select, paging, clazz);
-        return SqlHelper.buildSelectSql(select);
+        return finishBind(SqlHelper.buildSelectSql(select), select, bindParams);
     }
 
     /**
@@ -107,10 +148,22 @@ public class SqlBeanProvider {
      * @param args
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String countBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args) {
+        return countBySql(sqlBeanMeta, clazz, where, args, null);
+    }
+
+    /**
+     * 根据条件查询统计（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String countBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args, List<Object> bindParams) {
         Select select = newSelect(sqlBeanMeta, clazz, true);
+        prepareBindMode(select, bindParams);
         select.where(where, args);
-        return SqlHelper.buildSelectSql(select);
+        return finishBind(SqlHelper.buildSelectSql(select), select, bindParams);
     }
 
     /**
@@ -122,14 +175,26 @@ public class SqlBeanProvider {
      * @param paging
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String selectAllSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Paging paging) {
+        return selectAllSql(sqlBeanMeta, clazz, returnType, paging, null);
+    }
+
+    /**
+     * 查询全部（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String selectAllSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Paging paging, List<Object> bindParams) {
         //如果returnType类与clazz的SqlTable一致，说明这两个对象指向的都是同一张表，那么returnType则继承于clazz并包装了额外的属性
         if (returnType != null && SqlBeanUtil.sqlTableIsConsistent(clazz, returnType)) {
             clazz = returnType;
         }
         Select select = newSelect(sqlBeanMeta, clazz, false);
+        prepareBindMode(select, bindParams);
         setPaging(select, paging, clazz);
-        return SqlHelper.buildSelectSql(select);
+        return finishBind(SqlHelper.buildSelectSql(select), select, bindParams);
     }
 
     /**
@@ -141,7 +206,18 @@ public class SqlBeanProvider {
      * @param select
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String selectSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Select select) {
+        return selectSql(sqlBeanMeta, clazz, returnType, select, null);
+    }
+
+    /**
+     * 根据自定义条件查询（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String selectSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Select select, List<Object> bindParams) {
         //如果returnType类与clazz的SqlTable一致，说明这两个对象指向的都是同一张表，那么returnType则继承于clazz并包装了额外的属性
         if (returnType != null && SqlBeanUtil.sqlTableIsConsistent(clazz, returnType)) {
             clazz = returnType;
@@ -149,17 +225,23 @@ public class SqlBeanProvider {
         if (select.getSqlBeanMeta() == null) {
             select.setSqlBeanMeta(sqlBeanMeta);
         }
+        Boolean prevBindMode = select.getBindMode();
+        prepareBindMode(select, bindParams);
         try {
-            SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
-            select.setColumnList(SqlBeanUtil.getSelectColumns(clazz, select.getFilterColumns(), select.getColumnList()));
-            if (select.getPage() != null && select.getSqlBeanMeta().getDbType() == DbType.SQLServer) {
-                select.getPage().setIdName(SqlBeanUtil.getTableFieldName(SqlBeanUtil.getIdField(clazz), sqlTable));
+            try {
+                SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
+                select.setColumnList(SqlBeanUtil.getSelectColumns(clazz, select.getFilterColumns(), select.getColumnList()));
+                if (select.getPage() != null && select.getSqlBeanMeta().getDbType() == DbType.SQLServer) {
+                    select.getPage().setIdName(SqlBeanUtil.getTableFieldName(SqlBeanUtil.getIdField(clazz), sqlTable));
+                }
+            } catch (SqlBeanException e) {
+                logger.warning("Failed to build select SQL: " + e.getMessage());
+                return null;
             }
-        } catch (SqlBeanException e) {
-            logger.warning("Failed to build select SQL: " + e.getMessage());
-            return null;
+            return finishBind(setSelectAndBuild(clazz, select), select, bindParams);
+        } finally {
+            select.setBindMode(prevBindMode);
         }
-        return setSelectAndBuild(clazz, select);
     }
 
     /**
@@ -171,7 +253,18 @@ public class SqlBeanProvider {
      * @param select
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String countSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Select select) {
+        return countSql(sqlBeanMeta, clazz, returnType, select, null);
+    }
+
+    /**
+     * 根据自定义条件统计（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String countSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Class<?> returnType, Select select, List<Object> bindParams) {
         //如果returnType类与clazz的SqlTable一致，说明这两个对象指向的都是同一张表，那么returnType则继承于clazz并包装了额外的属性
         if (returnType != null && SqlBeanUtil.sqlTableIsConsistent(clazz, returnType)) {
             clazz = returnType;
@@ -180,7 +273,13 @@ public class SqlBeanProvider {
             select.setSqlBeanMeta(sqlBeanMeta);
         }
         select.count(true);
-        return setSelectAndBuild(clazz, select);
+        Boolean prevBindMode = select.getBindMode();
+        prepareBindMode(select, bindParams);
+        try {
+            return finishBind(setSelectAndBuild(clazz, select), select, bindParams);
+        } finally {
+            select.setBindMode(prevBindMode);
+        }
     }
 
     /**
@@ -190,10 +289,21 @@ public class SqlBeanProvider {
      * @param id
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String deleteByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object id) {
+        return deleteByIdSql(sqlBeanMeta, clazz, id, null);
+    }
+
+    /**
+     * 根据id条件删除（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String deleteByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object id, List<Object> bindParams) {
         //如果是逻辑删除那么将Delete对象转为Update对象
         if (SqlBeanUtil.checkLogically(clazz)) {
-            return logicallyDeleteByIdSql(sqlBeanMeta, clazz, id);
+            return logicallyDeleteByIdSql(sqlBeanMeta, clazz, id, bindParams);
         }
         if (StringUtil.isEmpty(id)) {
             try {
@@ -216,8 +326,9 @@ public class SqlBeanProvider {
             return null;
         }
         SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
+        prepareBindMode(delete, bindParams);
         delete.where().in(SqlBeanUtil.getTableFieldName(idField, sqlTable), id);
-        return SqlHelper.buildDeleteSql(delete);
+        return finishBind(SqlHelper.buildDeleteSql(delete), delete, bindParams);
     }
 
     /**
@@ -228,17 +339,29 @@ public class SqlBeanProvider {
      * @param args
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String deleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args) {
+        return deleteBySql(sqlBeanMeta, clazz, where, args, null);
+    }
+
+    /**
+     * 根据条件删除（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String deleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args, List<Object> bindParams) {
         //如果是逻辑删除那么将Delete对象转为Update对象
         if (SqlBeanUtil.checkLogically(clazz)) {
-            return logicallyDeleteBySql(sqlBeanMeta, clazz, where, args);
+            return logicallyDeleteBySql(sqlBeanMeta, clazz, where, args, bindParams);
         }
         Delete delete = new Delete();
         delete.setSqlBeanMeta(sqlBeanMeta);
         delete.setTable(clazz);
+        prepareBindMode(delete, bindParams);
         delete.where(where, args);
         setSchema(delete, clazz);
-        return SqlHelper.buildDeleteSql(delete);
+        return finishBind(SqlHelper.buildDeleteSql(delete), delete, bindParams);
     }
 
     /**
@@ -249,7 +372,18 @@ public class SqlBeanProvider {
      * @param ignore
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String deleteSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Delete delete, boolean ignore) {
+        return deleteSql(sqlBeanMeta, clazz, delete, ignore, null);
+    }
+
+    /**
+     * 删除（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String deleteSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Delete delete, boolean ignore, List<Object> bindParams) {
         //如果是逻辑删除那么将Delete对象转为Update对象
         if (delete.isLogicallyDelete() && SqlBeanUtil.checkLogically(clazz)) {
             Update<Object> update = new Update();
@@ -259,7 +393,8 @@ public class SqlBeanProvider {
             update.where(delete.getWhereWrapper());
             update.where(delete.getWhere(), delete.getArgs());
             update.where().setDataList(delete.where().getDataList());
-            return updateSql(sqlBeanMeta, clazz, update, ignore);
+            SqlBeanUtil.inheritBindMode(delete, update);
+            return updateSql(sqlBeanMeta, clazz, update, ignore, bindParams);
         }
         if (delete.getSqlBeanMeta() == null) {
             delete.setSqlBeanMeta(sqlBeanMeta);
@@ -271,15 +406,21 @@ public class SqlBeanProvider {
             delete.setBeanClass(clazz);
         }
         setSchema(delete, clazz);
-        if (ignore || (!delete.where().getDataList().isEmpty() || StringUtil.isNotEmpty(delete.getWhere()) || !delete.getWhereWrapper().getDataList().isEmpty())) {
-            return SqlHelper.buildDeleteSql(delete);
-        } else {
-            try {
-                throw new SqlBeanException("该delete sql未设置where条件，如果确实不需要where条件，请使用delete(Select select, boolean ignore)");
-            } catch (SqlBeanException e) {
-                logger.warning("Delete SQL has no WHERE condition: " + e.getMessage());
-                return null;
+        Boolean prevBindMode = delete.getBindMode();
+        prepareBindMode(delete, bindParams);
+        try {
+            if (ignore || (!delete.where().getDataList().isEmpty() || StringUtil.isNotEmpty(delete.getWhere()) || !delete.getWhereWrapper().getDataList().isEmpty())) {
+                return finishBind(SqlHelper.buildDeleteSql(delete), delete, bindParams);
+            } else {
+                try {
+                    throw new SqlBeanException("该delete sql未设置where条件，如果确实不需要where条件，请使用delete(Select select, boolean ignore)");
+                } catch (SqlBeanException e) {
+                    logger.warning("Delete SQL has no WHERE condition: " + e.getMessage());
+                    return null;
+                }
             }
+        } finally {
+            delete.setBindMode(prevBindMode);
         }
     }
 
@@ -290,7 +431,18 @@ public class SqlBeanProvider {
      * @param id
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String logicallyDeleteByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object id) {
+        return logicallyDeleteByIdSql(sqlBeanMeta, clazz, id, null);
+    }
+
+    /**
+     * 逻辑删除（按 id，绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String logicallyDeleteByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object id, List<Object> bindParams) {
         Update update = new Update();
         try {
             update.setSqlBeanMeta(sqlBeanMeta);
@@ -298,13 +450,14 @@ public class SqlBeanProvider {
             update.bean(newLogicallyDeleteBean(clazz));
             Field idField = SqlBeanUtil.getIdField(clazz);
             SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
+            prepareBindMode(update, bindParams);
             update.where().in(SqlBeanUtil.getTableFieldName(idField, sqlTable), id);
             setSchema(update, clazz);
         } catch (SqlBeanException e) {
             logger.warning("Failed to build logically delete by ID SQL: " + e.getMessage());
             return null;
         }
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -315,19 +468,31 @@ public class SqlBeanProvider {
      * @param args
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String logicallyDeleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args) {
+        return logicallyDeleteBySql(sqlBeanMeta, clazz, where, args, null);
+    }
+
+    /**
+     * 逻辑删除（按条件，绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String logicallyDeleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, String where, Object[] args, List<Object> bindParams) {
         Update update = new Update();
         try {
             update.setSqlBeanMeta(sqlBeanMeta);
             update.setTable(clazz);
             update.bean(newLogicallyDeleteBean(clazz));
+            prepareBindMode(update, bindParams);
             update.where(where, args);
             setSchema(update, clazz);
         } catch (SqlBeanException e) {
             logger.warning("Failed to build logically delete by SQL (where/args): " + e.getMessage());
             return null;
         }
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -337,19 +502,31 @@ public class SqlBeanProvider {
      * @param wrapper
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String logicallyDeleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper) {
+        return logicallyDeleteBySql(sqlBeanMeta, clazz, wrapper, null);
+    }
+
+    /**
+     * 逻辑删除（按条件包装器，绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String logicallyDeleteBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper, List<Object> bindParams) {
         Update update = new Update();
         try {
             update.setSqlBeanMeta(sqlBeanMeta);
             update.setTable(clazz);
             update.bean(newLogicallyDeleteBean(clazz));
+            prepareBindMode(update, bindParams);
             update.where(wrapper);
             setSchema(update, clazz);
         } catch (SqlBeanException e) {
             logger.warning("Failed to build logically delete by wrapper: " + e.getMessage());
             return null;
         }
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -361,7 +538,18 @@ public class SqlBeanProvider {
      * @param ignore
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String updateSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Update update, boolean ignore) {
+        return updateSql(sqlBeanMeta, clazz, update, ignore, null);
+    }
+
+    /**
+     * 更新（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String updateSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Update update, boolean ignore, List<Object> bindParams) {
         if (update.getSqlBeanMeta() == null) {
             update.setSqlBeanMeta(sqlBeanMeta);
         }
@@ -372,15 +560,21 @@ public class SqlBeanProvider {
             update.setBeanClass(clazz);
         }
         setSchema(update, clazz);
-        if (ignore || (!update.where().getDataList().isEmpty() || StringUtil.isNotEmpty(update.getWhere()) || !update.getWhereWrapper().getDataList().isEmpty())) {
-            return SqlHelper.buildUpdateSql(update);
-        } else {
-            try {
-                throw new SqlBeanException("该update sql未设置where条件，如果确实不需要where条件，请使用update(Select select, boolean ignore)");
-            } catch (SqlBeanException e) {
-                logger.warning("Update SQL has no WHERE condition: " + e.getMessage());
+        Boolean prevBindMode = update.getBindMode();
+        prepareBindMode(update, bindParams);
+        try {
+            if (ignore || (!update.where().getDataList().isEmpty() || StringUtil.isNotEmpty(update.getWhere()) || !update.getWhereWrapper().getDataList().isEmpty())) {
+                return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
+            } else {
+                try {
+                    throw new SqlBeanException("该update sql未设置where条件，如果确实不需要where条件，请使用update(Select select, boolean ignore)");
+                } catch (SqlBeanException e) {
+                    logger.warning("Update SQL has no WHERE condition: " + e.getMessage());
+                }
+                return null;
             }
-            return null;
+        } finally {
+            update.setBindMode(prevBindMode);
         }
     }
 
@@ -395,7 +589,18 @@ public class SqlBeanProvider {
      * @param filterColumns
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String updateByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, Object id, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns) {
+        return updateByIdSql(sqlBeanMeta, clazz, bean, id, updateNotNull, optimisticLock, filterColumns, null);
+    }
+
+    /**
+     * 根据实体类id条件更新（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String updateByIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, Object id, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns, List<Object> bindParams) {
         if (StringUtil.isEmpty(id)) {
             try {
                 throw new SqlBeanException("updateByIdSql id不能为空");
@@ -406,6 +611,7 @@ public class SqlBeanProvider {
         }
         Update update = newUpdate(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock);
         update.filterFields(filterColumns);
+        prepareBindMode(update, bindParams);
         Field idField;
         try {
             idField = SqlBeanUtil.getIdField(bean.getClass());
@@ -415,7 +621,7 @@ public class SqlBeanProvider {
         }
         SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
         update.where().eq(SqlBeanUtil.getTableFieldName(idField, sqlTable), id);
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -429,9 +635,21 @@ public class SqlBeanProvider {
      * @param filterColumns
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String updateByBeanIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns) {
+        return updateByBeanIdSql(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock, filterColumns, null);
+    }
+
+    /**
+     * 根据实体类id条件更新（主键取自 bean，绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String updateByBeanIdSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns, List<Object> bindParams) {
         Update update = newUpdate(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock);
         update.filterFields(filterColumns);
+        prepareBindMode(update, bindParams);
         Field idField;
         try {
             idField = SqlBeanUtil.getIdField(bean.getClass());
@@ -450,7 +668,7 @@ public class SqlBeanProvider {
             logger.warning("Failed to process updateByBeanId: " + e.getMessage());
             return null;
         }
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -466,11 +684,23 @@ public class SqlBeanProvider {
      * @param args
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String updateBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns, String where, Object[] args) {
+        return updateBySql(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock, filterColumns, where, args, null);
+    }
+
+    /**
+     * 根据条件更新（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String updateBySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns, String where, Object[] args, List<Object> bindParams) {
         Update update = newUpdate(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock);
         update.filterFields(filterColumns);
+        prepareBindMode(update, bindParams);
         update.where(where, args);
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -485,11 +715,23 @@ public class SqlBeanProvider {
      * @param filterColumns
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String updateByBeanSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, String where, Column[] filterColumns) {
+        return updateByBeanSql(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock, where, filterColumns, null);
+    }
+
+    /**
+     * 根据实体类字段条件更新（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String updateByBeanSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, boolean updateNotNull, boolean optimisticLock, String where, Column[] filterColumns, List<Object> bindParams) {
         Update update = newUpdate(sqlBeanMeta, clazz, bean, updateNotNull, optimisticLock);
         update.filterFields(filterColumns);
+        prepareBindMode(update, bindParams);
         update.where(where);
-        return SqlHelper.buildUpdateSql(update);
+        return finishBind(SqlHelper.buildUpdateSql(update), update, bindParams);
     }
 
     /**
@@ -498,14 +740,26 @@ public class SqlBeanProvider {
      * @param bean
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String insertBeanSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean) {
+        return insertBeanSql(sqlBeanMeta, clazz, bean, null);
+    }
+
+    /**
+     * 插入数据（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String insertBeanSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Object bean, List<Object> bindParams) {
         Insert insert = new Insert();
         insert.setSqlBeanMeta(sqlBeanMeta);
         insert.setTable(clazz);
         insert.setBeanClass(clazz);
         insert.setBean(SqlBeanUtil.getObjectArray(bean));
+        prepareBindMode(insert, bindParams);
         setSchema(insert, clazz);
-        return SqlHelper.buildInsertSql(insert);
+        return finishBind(SqlHelper.buildInsertSql(insert), insert, bindParams);
     }
 
     /**
@@ -516,7 +770,18 @@ public class SqlBeanProvider {
      * @param insert
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String insertSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Insert insert) {
+        return insertSql(sqlBeanMeta, clazz, insert, null);
+    }
+
+    /**
+     * 插入数据（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String insertSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Insert insert, List<Object> bindParams) {
         if (insert.getSqlBeanMeta() == null) {
             insert.setSqlBeanMeta(sqlBeanMeta);
         }
@@ -527,7 +792,13 @@ public class SqlBeanProvider {
             insert.setBeanClass(clazz);
         }
         setSchema(insert, clazz);
-        return SqlHelper.buildInsertSql(insert);
+        Boolean prevBindMode = insert.getBindMode();
+        prepareBindMode(insert, bindParams);
+        try {
+            return finishBind(SqlHelper.buildInsertSql(insert), insert, bindParams);
+        } finally {
+            insert.setBindMode(prevBindMode);
+        }
     }
 
     /**
@@ -601,16 +872,28 @@ public class SqlBeanProvider {
      * @param columns
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String backupSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper, String targetSchema, String targetTableName, Column[] columns) {
+        return backupSql(sqlBeanMeta, clazz, wrapper, targetSchema, targetTableName, columns, null);
+    }
+
+    /**
+     * 备份表和数据（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String backupSql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper, String targetSchema, String targetTableName, Column[] columns, List<Object> bindParams) {
         Backup backup = new Backup();
         backup.setSqlBeanMeta(sqlBeanMeta);
         backup.setTable(clazz);
         backup.setColumns(columns);
         backup.setTargetSchema(targetSchema);
         backup.setTargetTableName(targetTableName);
+        prepareBindMode(backup, bindParams);
         backup.where(wrapper);
         setSchema(backup, clazz);
-        return SqlHelper.buildBackup(backup);
+        return finishBind(SqlHelper.buildBackup(backup), backup, bindParams);
     }
 
     /**
@@ -623,15 +906,27 @@ public class SqlBeanProvider {
      * @param columns
      * @return
      */
+    @Deprecated // 无绑定参数出参，强制字面量渲染；请改用带 List<Object> bindParams 参数的重载
     public static String copySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper, String targetSchema, String targetTableName, Column[] columns) {
+        return copySql(sqlBeanMeta, clazz, wrapper, targetSchema, targetTableName, columns, null);
+    }
+
+    /**
+     * 复制数据到指定表（绑定参数版）
+     *
+     * @param bindParams 绑定参数出参列表，可为 null（null 时强制字面量渲染）
+     * @return SQL
+     */
+    public static String copySql(SqlBeanMeta sqlBeanMeta, Class<?> clazz, Wrapper wrapper, String targetSchema, String targetTableName, Column[] columns, List<Object> bindParams) {
         Copy copy = new Copy();
         copy.setSqlBeanMeta(sqlBeanMeta);
         copy.setTable(clazz);
         copy.setColumns(columns);
         copy.setTargetSchema(targetSchema);
         copy.setTargetTableName(targetTableName);
+        prepareBindMode(copy, bindParams);
         copy.where(wrapper);
-        return SqlHelper.buildCopy(copy);
+        return finishBind(SqlHelper.buildCopy(copy), copy, bindParams);
     }
 
     /**
@@ -789,6 +1084,34 @@ public class SqlBeanProvider {
      */
     public static String dropSchemaSql(SqlBeanMeta sqlBeanMeta, String schemaName) {
         return sqlBeanMeta.getDbType().getSqlDialect().getDropSchemaSql(sqlBeanMeta, schemaName);
+    }
+
+    /**
+     * 绑定参数模式的准备：旧签名（bindParams 为 null，无参数出参可用）强制退回字面量渲染，
+     * 新签名（bindParams 非 null）按配置（默认绑定参数）构建。
+     *
+     * @param common     本次构建的上下文对象
+     * @param bindParams 绑定参数出参列表；null 表示旧签名
+     */
+    private static void prepareBindMode(Common common, List<Object> bindParams) {
+        if (bindParams == null) {
+            common.setBindMode(Boolean.FALSE);
+        }
+    }
+
+    /**
+     * 收尾：SQL 构建完成后把上下文收集到的绑定参数追加到出参列表
+     *
+     * @param sql        构建出的 SQL
+     * @param common     本次构建的上下文对象（参数在其 bindParams 中）
+     * @param bindParams 绑定参数出参列表；可为 null
+     * @return sql 原样返回
+     */
+    private static String finishBind(String sql, Common common, List<Object> bindParams) {
+        if (sql != null && bindParams != null) {
+            bindParams.addAll(common.getBindParams());
+        }
+        return sql;
     }
 
     /**

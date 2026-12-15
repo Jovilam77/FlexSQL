@@ -88,7 +88,10 @@ public class SqlBeanMapper extends BaseMapper<ResultSet> {
         try {
             SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
             if (sqlJSON != null && sqlJSON.convert() != JSONConvert.class) {
-                String json = resultSet.getString(columnName);
+                String json = getJsonString(resultSet, columnName);
+                if (json == null) {
+                    return null;
+                }
                 return SqlBeanUtil.convertJSON(sqlJSON.convert().newInstance(), json, field);
             }
             switch (field.getType().getName()) {
@@ -201,6 +204,25 @@ public class SqlBeanMapper extends BaseMapper<ResultSet> {
         return value;
     }
 
+    /**
+     * 读取 JSON 列原始字符串。
+     * <p>
+     * Oracle ojdbc 旧驱动（如 ojdbc6）把原生 JSON 列映射为 BLOB 访问器，直接 getString 会抛
+     * “无效的列类型”，此时退回 getBytes 按 UTF-8 解码（Oracle JSON 列实际以 UTF-8 字节存储）。
+     * </p>
+     */
+    private String getJsonString(ResultSet resultSet, String columnName) throws SQLException {
+        try {
+            return resultSet.getString(columnName);
+        } catch (SQLException e) {
+            byte[] bytes = resultSet.getBytes(columnName);
+            if (bytes == null) {
+                return null;
+            }
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        }
+    }
+
     @Override
     public Object getValue(String jdbcType, int index, ResultSetDelegate<ResultSet> resultSetDelegate) {
         ResultSet resultSet = resultSetDelegate.getDelegate();
@@ -214,7 +236,15 @@ public class SqlBeanMapper extends BaseMapper<ResultSet> {
                     value = resultSet.getShort(index);
                     break;
                 case "INTEGER":
-                    value = resultSet.getInt(index);
+                    // SQLite 所有整型（含 64 位表达式结果）元数据都报告为 INTEGER，直接 getInt 会截断大整数
+                    Object intVal = resultSet.getObject(index);
+                    if (intVal instanceof Long) {
+                        long longVal = (Long) intVal;
+                        value = (longVal >= Integer.MIN_VALUE && longVal <= Integer.MAX_VALUE)
+                                ? (Object) (int) longVal : intVal;
+                    } else {
+                        value = intVal;
+                    }
                     break;
                 case "BIGINT":
                     value = resultSet.getLong(index);

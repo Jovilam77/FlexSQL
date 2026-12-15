@@ -37,6 +37,37 @@ public class SqlBeanConfig implements Serializable {
     private Boolean autoCreate;
     private JsonType jsonType;
 
+    /**
+     * 是否启用绑定参数（默认 <b>true</b>）。
+     * <p>
+     * 开启时，INSERT / UPDATE / DELETE / SELECT 条件中的<b>值</b>（含 where 字符串的 {@code ?} 参数、
+     * 租户/乐观锁/审计填充值、LIKE 模式、子查询内的值）不再拼接为字面量进入 SQL 文本，而是渲染为
+     * {@code ?} 占位符并把真实值按顺序收集到 {@link cn.vonce.sql.bean.Common#getBindParams()}，
+     * 由执行层作为 JDBC 绑定参数传入。这样值与 SQL 语法彻底分离，从根上消除值注入，
+     * 不再依赖各方言转义规则的正确性。
+     * </p>
+     * <p>
+     * 设为 {@code false} 时退回「字面量渲染」老行为：值按方言转义后拼进 SQL
+     * （PostgreSQL 等标准方言用 {@code ''} 双写，MySQL/MariaDB 用反斜杠），
+     * 适用于无法使用占位符的场景（如自行打印 SQL、日志、或执行器不支持参数绑定）。
+     * </p>
+     * <p>
+     * 注意：DDL（建表/改表默认值、注释）、元数据查询的表名/schema、{@code RawValue} 原生片段、
+     * {@code ${}} 模板、{@code SqlFun} 函数参数、分页 LIMIT/OFFSET 始终走字面量渲染，不受本开关影响。
+     * </p>
+     */
+    private Boolean useBindParam;
+
+    public Boolean getUseBindParam() {
+        return useBindParam == null ? Boolean.TRUE : useBindParam;
+    }
+
+    public void setUseBindParam(Boolean useBindParam) {
+        if (this.useBindParam == null) {
+            this.useBindParam = useBindParam;
+        }
+    }
+
     // ===== 查询缓存字段（用户可写在 yml/application.properties 然后通过 @Value/@Inject 注入到 Bean） =====
     // 默认全部 null：表示用户没配，框架不会把 OFF 强制写入，避免和默认 OFF 混淆判断。
 

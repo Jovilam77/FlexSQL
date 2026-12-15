@@ -214,6 +214,7 @@ public class JSONParser {
         return null;
     }
 
+    @SuppressWarnings("unchecked")
     public static <T> T parseObject(String json, Class<T> clazz) {
         try {
             Object object = parse(json);
@@ -221,8 +222,29 @@ public class JSONParser {
                 throw new IllegalArgumentException("JSON is not a JSONObject");
             }
             if (clazz != null) {
+                if (clazz == JSONObject.class || clazz.isInstance(object)) {
+                    return clazz.cast(object);
+                }
+                // Map / JSONObject 作为 @SqlJSON 字段类型时直接返回键值映射，不能再按 JavaBean 反射实例化
+                if (Map.class.isAssignableFrom(clazz)) {
+                    Map<String, Object> source = (Map<String, Object>) object;
+                    if (!clazz.isInterface() && !java.lang.reflect.Modifier.isAbstract(clazz.getModifiers())) {
+                        try {
+                            T map = clazz.getDeclaredConstructor().newInstance();
+                            ((Map<String, Object>) map).putAll(source);
+                            return map;
+                        } catch (Exception ignore) {
+                            // 无默认构造的 Map 实现回退为通用 Map
+                        }
+                    }
+                    return (T) source;
+                }
+                if (clazz == Object.class) {
+                    return (T) object;
+                }
                 return BeanUtil.toBean(clazz, (Map<String, Object>) object);
             }
+            return (T) object;
         } catch (Exception e) {
             logger.warning("Failed to parse JSON object to typed bean: " + e.getMessage());
         }

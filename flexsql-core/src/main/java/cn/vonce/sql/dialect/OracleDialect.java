@@ -61,9 +61,12 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
         sql.append("FROM user_tables t ");
         sql.append("LEFT JOIN user_tab_comments c ");
         sql.append("ON c.table_name = t.table_name");
+        // 注意：表名过滤必须放在 WHERE 而不是 LEFT JOIN 的 ON 里。
+        // 放在 ON 里时谓词只影响被连接表 c 的匹配，不约束驱动表 t，
+        // 结果会返回当前用户下所有表（实测 table='T_USER' 仍返回 T_USER 与 T_ESSAY 两行）。
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND t.table_name = '");
-            sql.append((sqlBeanMeta.getSqlBeanConfig().getToUpperCase() != null && sqlBeanMeta.getSqlBeanConfig().getToUpperCase()) ? tableName.toUpperCase() : tableName);
+            sql.append(" WHERE t.table_name = '");
+            sql.append((sqlBeanMeta.getSqlBeanConfig().getToUpperCase() != null && sqlBeanMeta.getSqlBeanConfig().getToUpperCase()) ? escapeLiteral(tableName.toUpperCase()) : escapeLiteral(tableName));
             sql.append("'");
         }
         return sql.toString();
@@ -85,7 +88,7 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
         sql.append("LEFT JOIN user_constraints uc2 ON uc2.constraint_name = ucc.constraint_name AND uc2.constraint_type = 'R' ");
         sql.append("INNER JOIN user_col_comments ON user_col_comments.table_name = col.table_name AND user_col_comments.column_name = col.column_name ");
         sql.append("WHERE col.table_name = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }
@@ -176,7 +179,8 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
             modifySql.append(SqlConstant.SPACES);
             modifySql.append(SqlConstant.DEFAULT);
             modifySql.append(SqlConstant.SPACES);
-            modifySql.append(SqlBeanUtil.getSqlValue(alter, columnInfo.getDfltValue(), jdbcType));
+            // DDL 默认值强制字面量渲染（ALTER 语句无绑定参数）
+            modifySql.append(SqlBeanUtil.getSqlValueLiteral(alter, columnInfo.getDfltValue(), jdbcType));
         }
         modifySql.append(SqlConstant.END_BRACKET);
         modifySql.append(SqlConstant.SPACES);
@@ -299,6 +303,11 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
     @Override
     public boolean useRecursiveKeyword() {
         return false;
+    }
+
+    @Override
+    public String getNoFromTableName() {
+        return "DUAL";
     }
 
     @Override

@@ -60,12 +60,12 @@ public class HsqlDialect extends AbstractDialect<JavaMapHsqlType> {
         sql.append("WHERE TABLE_TYPE = 'BASE TABLE'");
         sql.append(" AND TABLE_SCHEMA = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'PUBLIC'");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND table_name = '" + tableName + "'");
+            sql.append(" AND table_name = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -90,12 +90,12 @@ public class HsqlDialect extends AbstractDialect<JavaMapHsqlType> {
         sql.append("ON kcu.TABLE_NAME = cl.TABLE_NAME AND kcu.COLUMN_NAME = cl.COLUMN_NAME ");
         sql.append("WHERE cl.TABLE_SCHEMA = ");
         if (StringUtil.isNotEmpty(schema)) {
-            sql.append("'" + schema + "'");
+            sql.append("'" + escapeLiteral(schema) + "'");
         } else {
             sql.append("'PUBLIC'");
         }
         sql.append(" AND cl.TABLE_NAME = '");
-        sql.append(tableName);
+        sql.append(escapeLiteral(tableName));
         sql.append("'");
         return sql.toString();
     }

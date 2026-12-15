@@ -3,11 +3,15 @@ package cn.vonce.sql.cache;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 
 /**
  * 查询缓存键
- * <p>键由「实体类 + 返回类型 + 操作 + 拼装好的 SQL（参数已内联）+ 租户 + 动态schema + 数据源 + 分页」构成。
+ * <p>键由「实体类 + 返回类型 + 操作 + 拼装好的 SQL + 绑定参数 + 租户 + 动态schema + 数据源 + 分页」构成。
+ * 绑定参数模式下 SQL 中的值只是 {@code ?} 占位符，真实值在 {@code bindParams} 中，必须一并纳入键，
+ * 否则不同参数值会命中同一缓存项。
  * 注意：必须包含 {@code tenantId}、{@code schema} 与 {@code dataSource}，否则多租户/动态 schema/多数据源场景下
  * 缓存会串号、造成数据越权泄漏或跨数据源读到错误数据。</p>
  * <p><b>{@code operation} 说明</b>：{@code select} / {@code selectOne} / {@code selectMap} / {@code selectMapList}
@@ -29,6 +33,7 @@ public class QueryCacheKey {
     private final String schema;
     private final String dataSource;
     private final String paging;
+    private final String params;
 
     public QueryCacheKey(Class<?> beanClass, Class<?> returnType, String sql,
                          String tenantId, String schema, String paging) {
@@ -46,6 +51,15 @@ public class QueryCacheKey {
      */
     public QueryCacheKey(Class<?> beanClass, Class<?> returnType, String operation, String sql,
                          String tenantId, String schema, String paging, String dataSource) {
+        this(beanClass, returnType, operation, sql, tenantId, schema, paging, dataSource, null);
+    }
+
+    /**
+     * @param bindParams 绑定参数（绑定参数模式下 SQL 里的值只是占位符，真实值在此，需纳入键）
+     */
+    public QueryCacheKey(Class<?> beanClass, Class<?> returnType, String operation, String sql,
+                         String tenantId, String schema, String paging, String dataSource,
+                         List<Object> bindParams) {
         this.beanClassName = beanClass == null ? "" : beanClass.getName();
         this.returnTypeName = returnType == null ? "" : returnType.getName();
         this.operation = operation == null ? "" : operation;
@@ -54,6 +68,34 @@ public class QueryCacheKey {
         this.schema = schema == null ? "" : schema;
         this.dataSource = dataSource == null ? "" : dataSource;
         this.paging = paging == null ? "" : paging;
+        this.params = formatBindParams(bindParams);
+    }
+
+    /**
+     * 把绑定参数序列化为可比较的字符串（含类型，避免 1 与 "1" 混淆）
+     */
+    private static String formatBindParams(List<Object> bindParams) {
+        if (bindParams == null || bindParams.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bindParams.size(); i++) {
+            if (i > 0) {
+                sb.append('\u0001');
+            }
+            Object v = bindParams.get(i);
+            if (v == null) {
+                sb.append("null");
+            } else {
+                sb.append(v.getClass().getName()).append(':');
+                if (v instanceof byte[]) {
+                    sb.append(Arrays.toString((byte[]) v));
+                } else {
+                    sb.append(v);
+                }
+            }
+        }
+        return sb.toString();
     }
 
     public String getBeanClassName() {
@@ -88,10 +130,14 @@ public class QueryCacheKey {
         return paging;
     }
 
+    public String getParams() {
+        return params;
+    }
+
     /** 生成用于 Redis 等外部存储的短键（避免超长 SQL 直接做 key） */
     public String toStoreKey() {
         String raw = beanClassName + "|" + returnTypeName + "|" + operation + "|" + sql + "|"
-                + tenantId + "|" + schema + "|" + dataSource + "|" + paging;
+                + params + "|" + tenantId + "|" + schema + "|" + dataSource + "|" + paging;
         return "flexsql:q:" + md5(raw);
     }
 
@@ -119,6 +165,7 @@ public class QueryCacheKey {
                 && Objects.equals(returnTypeName, that.returnTypeName)
                 && Objects.equals(operation, that.operation)
                 && Objects.equals(sql, that.sql)
+                && Objects.equals(params, that.params)
                 && Objects.equals(tenantId, that.tenantId)
                 && Objects.equals(schema, that.schema)
                 && Objects.equals(dataSource, that.dataSource)
@@ -127,7 +174,7 @@ public class QueryCacheKey {
 
     @Override
     public int hashCode() {
-        return Objects.hash(beanClassName, returnTypeName, operation, sql, tenantId, schema, dataSource, paging);
+        return Objects.hash(beanClassName, returnTypeName, operation, sql, params, tenantId, schema, dataSource, paging);
     }
 
     @Override
