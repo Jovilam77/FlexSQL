@@ -308,15 +308,16 @@ public final class CacheableSqlBeanService {
             }
 
             String sql;
+            List<Object> bindParams = new ArrayList<>();
             switch (name) {
                 case "selectById":
                     returnType = args.length == 2 ? (Class<?>) args[0] : null;
-                    sql = SqlBeanProvider.selectByIdSql(meta, beanClass, returnType, args.length == 2 ? args[1] : args[0]);
+                    sql = SqlBeanProvider.selectByIdSql(meta, beanClass, returnType, args.length == 2 ? args[1] : args[0], bindParams);
                     break;
                 case "selectByIds":
                     returnType = args.length == 2 ? (Class<?>) args[0] : null;
                     sql = SqlBeanProvider.selectByIdsSql(meta, beanClass, returnType,
-                            (Object[]) (args.length == 2 ? args[1] : args[0]));
+                            (Object[]) (args.length == 2 ? args[1] : args[0]), bindParams);
                     break;
                 case "selectOne":
                     if (args.length == 2) {
@@ -325,11 +326,11 @@ public final class CacheableSqlBeanService {
                     } else {
                         select = (Select) args[0];
                     }
-                    sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select);
+                    sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select, bindParams);
                     break;
                 case "selectMap":
                     select = (Select) args[0];
-                    sql = SqlBeanProvider.selectSql(meta, beanClass, null, select);
+                    sql = SqlBeanProvider.selectSql(meta, beanClass, null, select, bindParams);
                     break;
                 case "selectOneBy":
                     if (hasWrapper) {
@@ -338,7 +339,7 @@ public final class CacheableSqlBeanService {
                         }
                         select = new Select();
                         select.where((Wrapper) (args.length == 2 ? args[1] : args[0]));
-                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select);
+                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select, bindParams);
                     } else {
                         if (args.length == 3) {
                             returnType = (Class<?>) args[0];
@@ -348,7 +349,7 @@ public final class CacheableSqlBeanService {
                             where = (String) args[0];
                             sqlArgs = (Object[]) args[1];
                         }
-                        sql = SqlBeanProvider.selectBySql(meta, beanClass, returnType, null, where, sqlArgs);
+                        sql = SqlBeanProvider.selectBySql(meta, beanClass, returnType, null, where, sqlArgs, bindParams);
                     }
                     break;
                 case "selectBy":
@@ -358,7 +359,7 @@ public final class CacheableSqlBeanService {
                         }
                         select = new Select();
                         select.where((Wrapper) (args.length == 2 ? args[1] : args[0]));
-                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select);
+                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select, bindParams);
                     } else {
                         // (String,args) / (Class,String,args) / (Paging,String,args) / (Class,Paging,String,args)
                         if (args.length == 2) {
@@ -382,65 +383,65 @@ public final class CacheableSqlBeanService {
                         } else {
                             return null;
                         }
-                        sql = SqlBeanProvider.selectBySql(meta, beanClass, returnType, paging, where, sqlArgs);
+                        sql = SqlBeanProvider.selectBySql(meta, beanClass, returnType, paging, where, sqlArgs, bindParams);
                     }
                     break;
                 case "countBy":
                     if (hasWrapper) {
                         select = new Select();
                         select.where((Wrapper) args[0]);
-                        sql = SqlBeanProvider.selectSql(meta, beanClass, null, select);
+                        sql = SqlBeanProvider.selectSql(meta, beanClass, null, select, bindParams);
                     } else {
                         where = (String) args[0];
                         sqlArgs = (Object[]) args[1];
-                        sql = SqlBeanProvider.countBySql(meta, beanClass, where, sqlArgs);
+                        sql = SqlBeanProvider.countBySql(meta, beanClass, where, sqlArgs, bindParams);
                     }
                     break;
                 case "count":
                     if (args.length == 0) {
-                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, null);
+                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, null, bindParams);
                     } else if (args.length == 1 && args[0] instanceof Select) {
                         select = (Select) args[0];
-                        sql = SqlBeanProvider.countSql(meta, beanClass, null, select);
+                        sql = SqlBeanProvider.countSql(meta, beanClass, null, select, bindParams);
                     } else if (args.length == 2) {
                         returnType = (Class<?>) args[0];
                         select = (Select) args[1];
-                        sql = SqlBeanProvider.countSql(meta, beanClass, returnType, select);
+                        sql = SqlBeanProvider.countSql(meta, beanClass, returnType, select, bindParams);
                     } else {
                         return null;
                     }
                     break;
                 case "select":
                     if (args.length == 0) {
-                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, null);
+                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, null, bindParams);
                     } else if (args.length == 1 && args[0] instanceof Class) {
                         returnType = (Class<?>) args[0];
-                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, returnType, null);
+                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, returnType, null, bindParams);
                     } else if (args.length == 1 && args[0] instanceof Paging) {
-                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, (Paging) args[0]);
+                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, null, (Paging) args[0], bindParams);
                     } else if (args.length == 2 && args[0] instanceof Class) {
                         returnType = (Class<?>) args[0];
-                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, returnType, (Paging) args[1]);
+                        sql = SqlBeanProvider.selectAllSql(meta, beanClass, returnType, (Paging) args[1], bindParams);
                     } else if (args.length == 1 && args[0] instanceof Select) {
                         select = (Select) args[0];
-                        sql = SqlBeanProvider.selectSql(meta, beanClass, null, select);
+                        sql = SqlBeanProvider.selectSql(meta, beanClass, null, select, bindParams);
                     } else if (args.length == 2 && args[0] instanceof Class && args[1] instanceof Select) {
                         returnType = (Class<?>) args[0];
                         select = (Select) args[1];
-                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select);
+                        sql = SqlBeanProvider.selectSql(meta, beanClass, returnType, select, bindParams);
                     } else {
                         return null;
                     }
                     break;
                 case "selectMapList":
                     select = (Select) args[0];
-                    sql = SqlBeanProvider.selectSql(meta, beanClass, null, select);
+                    sql = SqlBeanProvider.selectSql(meta, beanClass, null, select, bindParams);
                     break;
                 default:
                     // paging(...) 等不参与缓存
                     return null;
             }
-            return new QueryCacheKey(beanClass, returnType, name, sql, String.valueOf(tenant), schema, "", dataSource);
+            return new QueryCacheKey(beanClass, returnType, name, sql, String.valueOf(tenant), schema, "", dataSource, bindParams);
         }
     }
 }

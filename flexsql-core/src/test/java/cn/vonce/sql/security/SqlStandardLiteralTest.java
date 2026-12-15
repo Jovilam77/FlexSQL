@@ -66,6 +66,8 @@ public class SqlStandardLiteralTest {
         SqlBeanMeta meta = new SqlBeanMeta();
         SqlBeanConfig config = new SqlBeanConfig();
         config.setToUpperCase(false);
+        // 本测试断言字面量渲染（转义/类型分类/条件位置），显式关闭绑定参数；绑定模式由 SqlBindParamTest 覆盖
+        config.setUseBindParam(false);
         meta.setDbType(dbType);
         meta.setSqlBeanConfig(config);
         return meta;

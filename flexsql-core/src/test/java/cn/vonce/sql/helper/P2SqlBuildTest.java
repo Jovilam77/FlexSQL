@@ -60,6 +60,8 @@ public class P2SqlBuildTest {
         m.setDbType(dbType);
         SqlBeanConfig cfg = new SqlBeanConfig();
         cfg.setToUpperCase(false);
+        // 本测试断言字面量渲染下的条件位置，显式关闭绑定参数
+        cfg.setUseBindParam(false);
         m.setSqlBeanConfig(cfg);
         return m;
     }

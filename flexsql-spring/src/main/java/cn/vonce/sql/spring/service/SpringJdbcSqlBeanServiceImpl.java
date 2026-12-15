@@ -24,6 +24,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCreator;
+import org.springframework.jdbc.core.SqlTypeValue;
+import org.springframework.jdbc.core.StatementCreatorUtils;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -85,13 +87,29 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         return keys;
     }
 
+    /**
+     * 创建带回填自增主键的 PreparedStatement，并按顺序设置绑定参数
+     */
+    private static PreparedStatementCreator generatedKeyStatementCreator(String sql, List<Object> bindParams) {
+        final Object[] args = bindParams.toArray();
+        return con -> {
+            PreparedStatement ps = con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS);
+            for (int i = 0; i < args.length; i++) {
+                StatementCreatorUtils.setParameterValue(ps, i + 1, SqlTypeValue.TYPE_UNKNOWN, args[i]);
+            }
+            return ps;
+        };
+    }
+
     @DbSwitch(DbRole.SLAVE)
     @Override
     public T selectById(ID id) {
         if (id == null) {
             return null;
         }
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectByIdSql(getSqlBeanMeta(), clazz, null, id), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectByIdSql(getSqlBeanMeta(), clazz, null, id, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -100,7 +118,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (id == null) {
             return null;
         }
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectByIdSql(getSqlBeanMeta(), clazz, returnType, id), new SpringJdbcSqlBeanMapper<R>(clazz, returnType)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectByIdSql(getSqlBeanMeta(), clazz, returnType, id, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType)));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -109,7 +129,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (ids == null || ids.length == 0) {
             throw new SqlBeanException("selectByIds方法ids参数必须拥有一个值");
         }
-        return jdbcTemplate.query(SqlBeanProvider.selectByIdsSql(getSqlBeanMeta(), clazz, null, ids), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectByIdsSql(getSqlBeanMeta(), clazz, null, ids, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -118,37 +140,49 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (ids == null || ids.length == 0) {
             throw new SqlBeanException("selectByIds方法ids参数必须拥有一个值");
         }
-        return jdbcTemplate.query(SqlBeanProvider.selectByIdsSql(getSqlBeanMeta(), clazz, returnType, ids), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectByIdsSql(getSqlBeanMeta(), clazz, returnType, ids, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public T selectOne(Select select) {
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> R selectOne(Class<R> returnType, Select select) {
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select), new SpringJdbcSqlBeanMapper<R>(clazz, returnType)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType)));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public Map<String, Object> selectMap(Select select) {
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<Map<String, Object>>(clazz, Map.class)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<Map<String, Object>>(clazz, Map.class)));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public T selectOneBy(String where, Object... args) {
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, null, where, args), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, null, where, args, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz)));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> R selectOneBy(Class<R> returnType, String where, Object... args) {
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, null, where, args), new SpringJdbcSqlBeanMapper<>(clazz, returnType)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, null, where, args, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType)));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -156,7 +190,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public T selectOneBy(Wrapper wrapper) {
         Select select = new Select();
         select.where(wrapper);
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<>(clazz, clazz)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, clazz)));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -170,7 +206,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public <R> R selectOneBy(Class<R> returnType, Wrapper wrapper) {
         Select select = new Select();
         select.where(wrapper);
-        return singleResult(jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select), new SpringJdbcSqlBeanMapper<>(clazz, returnType)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return singleResult(jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType)));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -182,7 +220,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> List<R> selectBy(Class<R> returnType, String where, Object... args) {
-        return jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, null, where, args), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, null, where, args, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -190,7 +230,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public <R> List<R> selectBy(Class<R> returnType, Wrapper wrapper) {
         Select select = new Select();
         select.where(wrapper);
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -202,7 +244,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> List<R> selectBy(Class<R> returnType, Paging paging, String where, Object... args) {
-        return jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, paging, where, args), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, returnType, paging, where, args, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -212,7 +256,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         select.where(wrapper);
         select.page(paging.getPagenum(), paging.getPagesize(), paging.getStartByZero());
         select.orderBy(paging.getOrders());
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -224,7 +270,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<T> selectBy(String where, Object... args) {
-        return jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, null, where, args), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, null, where, args, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -232,7 +280,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public List<T> selectBy(Wrapper wrapper) {
         Select select = new Select();
         select.where(wrapper);
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -244,7 +294,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<T> selectBy(Paging paging, String where, Object... args) {
-        return jdbcTemplate.query(SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, paging, where, args), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectBySql(getSqlBeanMeta(), clazz, null, paging, where, args, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -254,7 +306,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         select.where(wrapper);
         select.page(paging.getPagenum(), paging.getPagesize(), paging.getStartByZero());
         select.orderBy(paging.getOrders());
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -266,7 +320,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public int countBy(String where, Object... args) {
-        return jdbcTemplate.queryForObject(SqlBeanProvider.countBySql(getSqlBeanMeta(), clazz, where, args), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.countBySql(getSqlBeanMeta(), clazz, where, args, bindParams);
+        return jdbcTemplate.queryForObject(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -274,7 +330,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int countBy(Wrapper wrapper) {
         Select select = new Select();
         select.where(wrapper);
-        return jdbcTemplate.queryForObject(SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.queryForObject(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -286,61 +344,81 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.SLAVE)
     @Override
     public int count() {
-        return jdbcTemplate.queryForObject(SqlBeanProvider.countBySql(getSqlBeanMeta(), clazz, null, null), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.countBySql(getSqlBeanMeta(), clazz, null, null, bindParams);
+        return jdbcTemplate.queryForObject(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<>(clazz, Integer.class));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<T> select() {
-        return jdbcTemplate.query(SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, null, null), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, null, null, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<T> select(Paging paging) {
-        return jdbcTemplate.query(SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, null, paging), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, null, paging, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> List<R> select(Class<R> returnType) {
-        return jdbcTemplate.query(SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, returnType, null), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, returnType, null, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> List<R> select(Class<R> returnType, Paging paging) {
-        return jdbcTemplate.query(SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, returnType, paging), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectAllSql(getSqlBeanMeta(), clazz, returnType, paging, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<Map<String, Object>> selectMapList(Select select) {
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<Map<String, Object>>(clazz, Map.class));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<Map<String, Object>>(clazz, Map.class));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public <R> List<R> select(Class<R> returnType, Select select) {
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<R>(clazz, returnType));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public List<T> select(Select select) {
-        return jdbcTemplate.query(SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.selectSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.query(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<T>(clazz, clazz));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public int count(Select select) {
-        return jdbcTemplate.queryForObject(SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, null, select), new SpringJdbcSqlBeanMapper<Integer>(clazz, Integer.class));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, null, select, bindParams);
+        return jdbcTemplate.queryForObject(sql, bindParams.toArray(), new SpringJdbcSqlBeanMapper<Integer>(clazz, Integer.class));
     }
 
     @DbSwitch(DbRole.SLAVE)
     @Override
     public int count(Class<?> returnType, Select select) {
-        return jdbcTemplate.queryForObject(SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, returnType, select), Integer.class);
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.countSql(getSqlBeanMeta(), clazz, returnType, select, bindParams);
+        return jdbcTemplate.queryForObject(sql, bindParams.toArray(), Integer.class);
     }
 
     @DbSwitch(DbRole.SLAVE)
@@ -379,13 +457,17 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (id == null || id.length == 0) {
             throw new SqlBeanException("deleteById方法id参数必须拥有一个值");
         }
-        return jdbcTemplate.update(SqlBeanProvider.deleteByIdSql(getSqlBeanMeta(), clazz, id));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.deleteByIdSql(getSqlBeanMeta(), clazz, id, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int deleteBy(String where, Object... args) {
-        return jdbcTemplate.update(SqlBeanProvider.deleteBySql(getSqlBeanMeta(), clazz, where, args));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.deleteBySql(getSqlBeanMeta(), clazz, where, args, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -393,7 +475,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int deleteBy(Wrapper wrapper) {
         Delete delete = new Delete();
         delete.where(wrapper);
-        return jdbcTemplate.update(SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -405,13 +489,17 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int delete(Delete delete) {
-        return jdbcTemplate.update(SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int delete(Delete delete, boolean ignore) {
-        return jdbcTemplate.update(SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, ignore));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.deleteSql(getSqlBeanMeta(), clazz, delete, ignore, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -420,19 +508,25 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (id == null || id.length == 0) {
             throw new SqlBeanException("logicallyDeleteById方法id参数必须拥有一个值");
         }
-        return jdbcTemplate.update(SqlBeanProvider.logicallyDeleteByIdSql(getSqlBeanMeta(), clazz, id));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.logicallyDeleteByIdSql(getSqlBeanMeta(), clazz, id, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int logicallyDeleteBy(String where, Object... args) {
-        return jdbcTemplate.update(SqlBeanProvider.logicallyDeleteBySql(getSqlBeanMeta(), clazz, where, args));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.logicallyDeleteBySql(getSqlBeanMeta(), clazz, where, args, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int logicallyDeleteBy(Wrapper wrapper) {
-        return jdbcTemplate.update(SqlBeanProvider.logicallyDeleteBySql(getSqlBeanMeta(), clazz, wrapper));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.logicallyDeleteBySql(getSqlBeanMeta(), clazz, wrapper, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -444,73 +538,97 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int update(Update update) {
-        return jdbcTemplate.update(SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int update(Update update, boolean ignore) {
-        return jdbcTemplate.update(SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, ignore));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, ignore, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateById(T bean, ID id) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, true, false, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, true, false, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateById(T bean, ID id, boolean updateNotNull, boolean optimisticLock) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBeanId(T bean) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, true, false, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, true, false, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateById(T bean, ID id, boolean updateNotNull, boolean optimisticLock, Column... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, filterColumns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, filterColumns, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> int updateById(T bean, ID id, boolean updateNotNull, boolean optimisticLock, ColumnFun<T, R>... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, SqlBeanUtil.funToColumn(filterColumns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByIdSql(getSqlBeanMeta(), clazz, bean, id, updateNotNull, optimisticLock, SqlBeanUtil.funToColumn(filterColumns), bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateBy(T bean, String where, Object... args) {
-        return jdbcTemplate.update(SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, true, false, null, where, args));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, true, false, null, where, args, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBeanId(T bean, boolean updateNotNull, boolean optimisticLock) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBeanId(T bean, boolean updateNotNull, boolean optimisticLock, Column... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, filterColumns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, filterColumns, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> int updateByBeanId(T bean, boolean updateNotNull, boolean optimisticLock, ColumnFun<T, R>... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, SqlBeanUtil.funToColumn(filterColumns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanIdSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, SqlBeanUtil.funToColumn(filterColumns), bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateBy(T bean, boolean updateNotNull, boolean optimisticLock, String where, Object... args) {
-        return jdbcTemplate.update(SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, null, where, args));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, null, where, args, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -518,7 +636,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int updateBy(T bean, Wrapper wrapper) {
         Update update = new Update();
         update.bean(bean).notNull(true).optimisticLock(false).where(wrapper);
-        return jdbcTemplate.update(SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -532,7 +652,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int updateBy(T bean, boolean updateNotNull, boolean optimisticLock, Wrapper wrapper) {
         Update update = new Update();
         update.bean(bean).notNull(updateNotNull).optimisticLock(optimisticLock).where(wrapper);
-        return jdbcTemplate.update(SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -544,7 +666,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateBy(T bean, boolean updateNotNull, boolean optimisticLock, Column[] filterColumns, String where, Object... args) {
-        return jdbcTemplate.update(SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, filterColumns, where, args));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateBySql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, filterColumns, where, args, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -552,7 +676,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int updateBy(T bean, boolean updateNotNull, boolean optimisticLock, Wrapper wrapper, Column... filterColumns) {
         Update update = new Update();
         update.bean(bean).notNull(updateNotNull).optimisticLock(optimisticLock).filterFields(filterColumns).where(wrapper);
-        return jdbcTemplate.update(SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateSql(getSqlBeanMeta(), clazz, update, false, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -576,25 +702,33 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBean(T bean, String where) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, true, false, where, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, true, false, where, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBean(T bean, boolean updateNotNull, boolean optimisticLock, String where) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateByBean(T bean, boolean updateNotNull, boolean optimisticLock, String where, Column... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, filterColumns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, filterColumns, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> int updateByBean(T bean, boolean updateNotNull, boolean optimisticLock, String where, ColumnFun<T, R>... filterColumns) {
-        return jdbcTemplate.update(SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, SqlBeanUtil.funToColumn(filterColumns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.updateByBeanSql(getSqlBeanMeta(), clazz, bean, updateNotNull, optimisticLock, where, SqlBeanUtil.funToColumn(filterColumns), bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @Transactional
@@ -605,9 +739,10 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (bean == null || bean.length == 0) {
             throw new SqlBeanException("insert方法bean参数必须拥有一个值");
         }
-        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, bean);
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, bean, bindParams);
         GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update((PreparedStatementCreator) con -> con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS), keyHolder);
+        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
         super.setAutoIncrId(clazz, Arrays.asList(bean), generatedKeys(keyHolder));
         return count;
     }
@@ -620,9 +755,10 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         if (beanList == null || beanList.size() == 0) {
             throw new SqlBeanException("insert方法beanList参数至少拥有一个值");
         }
-        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, beanList);
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, beanList, bindParams);
         GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update((PreparedStatementCreator) con -> con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS), keyHolder);
+        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
         super.setAutoIncrId(clazz, beanList, generatedKeys(keyHolder));
         return count;
     }
@@ -632,9 +768,10 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int insert(Insert insert) {
-        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, insert);
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, insert, bindParams);
         GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update((PreparedStatementCreator) con -> con.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS), keyHolder);
+        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
         super.setAutoIncrId(clazz, insert.getBean(), generatedKeys(keyHolder));
         return count;
     }
@@ -643,26 +780,34 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @Override
     public String backup() {
         String targetTableName = SqlBeanUtil.getTable(clazz).getName() + "_" + DateUtil.dateToString(new Date(), "yyyyMMddHHmmssSSS");
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, null, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, null, targetTableName, null, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
         return targetTableName;
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public void backup(String targetTableName) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, null, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, null, targetTableName, null, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public void backup(String targetSchema, String targetTableName) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, targetSchema, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, null, targetSchema, targetTableName, null, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
     @Override
     public void backup(Wrapper wrapper, String targetSchema, String targetTableName) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, null, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -674,7 +819,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public void backup(Wrapper wrapper, String targetTableName, Column... columns) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, columns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, columns, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -686,7 +833,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> void backup(Wrapper wrapper, String targetTableName, ColumnFun<T, R>... columns) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, SqlBeanUtil.funToColumn(columns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, SqlBeanUtil.funToColumn(columns), bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -698,7 +847,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public void backup(Wrapper wrapper, String targetSchema, String targetTableName, Column... columns) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, columns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, columns, bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -710,7 +861,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> void backup(Wrapper wrapper, String targetSchema, String targetTableName, ColumnFun<T, R>... columns) {
-        jdbcTemplate.update(SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, SqlBeanUtil.funToColumn(columns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.backupSql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, SqlBeanUtil.funToColumn(columns), bindParams);
+        jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -722,7 +875,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int copy(Wrapper wrapper, String targetTableName) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -734,7 +889,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int copy(Wrapper wrapper, String targetSchema, String targetTableName) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, null));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, null, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -746,7 +903,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int copy(Wrapper wrapper, String targetTableName, Column... columns) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, columns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, columns, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -758,7 +917,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> int copy(Wrapper wrapper, String targetTableName, ColumnFun<T, R>... columns) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, SqlBeanUtil.funToColumn(columns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, null, targetTableName, SqlBeanUtil.funToColumn(columns), bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -770,7 +931,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public int copy(Wrapper wrapper, String targetSchema, String targetTableName, Column... columns) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, columns));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, columns, bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -782,7 +945,9 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     @DbSwitch(DbRole.MASTER)
     @Override
     public <R> int copy(Wrapper wrapper, String targetSchema, String targetTableName, ColumnFun<T, R>... columns) {
-        return jdbcTemplate.update(SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, SqlBeanUtil.funToColumn(columns)));
+        List<Object> bindParams = new ArrayList<>();
+        String sql = SqlBeanProvider.copySql(getSqlBeanMeta(), clazz, wrapper, targetSchema, targetTableName, SqlBeanUtil.funToColumn(columns), bindParams);
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)

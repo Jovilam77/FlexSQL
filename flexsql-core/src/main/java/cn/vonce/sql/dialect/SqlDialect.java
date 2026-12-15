@@ -240,7 +240,10 @@ public interface SqlDialect<T> {
                 if (sub.getSqlBeanMeta() == null) {
                     sub.setSqlBeanMeta(select.getSqlBeanMeta());
                 }
+                SqlBeanUtil.inheritBindMode(select, sub);
                 cteSb.append(SqlHelper.buildSelectSql(sub));
+                // CTE 子查询位于整条 SQL 最前部（WITH 子句），绑定参数按文本顺序先并入主查询
+                SqlBeanUtil.appendBindParams(select, sub);
             } else {
                 cteSb.append(cte.getRawSql());
             }

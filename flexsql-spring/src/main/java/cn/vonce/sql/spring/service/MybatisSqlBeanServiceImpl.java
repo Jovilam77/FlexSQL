@@ -23,6 +23,8 @@ import cn.vonce.sql.uitls.SqlBeanUtil;
 import org.apache.ibatis.session.SqlSession;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.jdbc.core.SqlTypeValue;
+import org.springframework.jdbc.core.StatementCreatorUtils;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -96,8 +98,12 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
         List<Long> keys = new ArrayList<>();
         try {
             for (T bean : beans) {
-                String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean));
+                List<Object> bindParams = new ArrayList<>();
+                String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean), bindParams);
                 try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                    for (int i = 0; i < bindParams.size(); i++) {
+                        StatementCreatorUtils.setParameterValue(ps, i + 1, SqlTypeValue.TYPE_UNKNOWN, bindParams.get(i));
+                    }
                     ps.executeUpdate();
                     try (ResultSet rs = ps.getGeneratedKeys()) {
                         if (rs.next()) {

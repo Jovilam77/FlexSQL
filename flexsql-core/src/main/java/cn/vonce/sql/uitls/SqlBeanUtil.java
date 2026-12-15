@@ -2,6 +2,7 @@ package cn.vonce.sql.uitls;
 
 import cn.vonce.sql.annotation.*;
 import cn.vonce.sql.bean.*;
+import cn.vonce.sql.config.SqlBeanConfig;
 import cn.vonce.sql.config.SqlBeanMeta;
 import cn.vonce.sql.constant.SqlConstant;
 import cn.vonce.sql.define.*;
@@ -959,29 +960,45 @@ public class SqlBeanUtil {
         if (where == null || where.equals("")) {
             return "";
         }
+        boolean bindMode = isBindMode(common);
         StringBuilder conditionSql = new StringBuilder();
         int index = 0;
         for (char c : where.toCharArray()) {
             if ('?' == c) {
-                StringBuilder value = new StringBuilder();
+                Object arg = args[index];
                 Object[] objects = null;
-                if (args[index] == null) {
-                    objects = null;
-                } else if (args[index].getClass().isArray()) {
-                    objects = (Object[]) args[index];
-                } else if (args[index] instanceof Collection) {
-                    objects = ((Collection) args[index]).toArray();
-                } else {
-                    objects = new Object[]{args[index]};
-                }
-                if (objects != null) {
-                    for (Object object : objects) {
-                        value.append(getActualValue(common, object));
-                        value.append(SqlConstant.COMMA);
+                if (arg != null) {
+                    if (arg.getClass().isArray()) {
+                        objects = (Object[]) arg;
+                    } else if (arg instanceof Collection) {
+                        objects = ((Collection) arg).toArray();
+                    } else {
+                        objects = new Object[]{arg};
                     }
-                    value.delete(value.length() - SqlConstant.COMMA.length(), value.length());
                 }
-                conditionSql.append(value);
+                if (bindMode) {
+                    // 占位符原样保留：每个参数一个 ?，数组/集合展开成多个 ?，值按顺序进入绑定参数列表
+                    if (objects == null) {
+                        conditionSql.append(SqlConstant.NULL_VALUE);
+                    } else {
+                        for (int k = 0; k < objects.length; k++) {
+                            if (k > 0) {
+                                conditionSql.append(SqlConstant.COMMA);
+                            }
+                            conditionSql.append(bindValue(common, objects[k], null));
+                        }
+                    }
+                } else {
+                    StringBuilder value = new StringBuilder();
+                    if (objects != null) {
+                        for (Object object : objects) {
+                            value.append(getActualValue(common, object));
+                            value.append(SqlConstant.COMMA);
+                        }
+                        value.delete(value.length() - SqlConstant.COMMA.length(), value.length());
+                    }
+                    conditionSql.append(value);
+                }
                 index++;
             } else if ('&' == c) {
                 conditionSql.append(getColumn(common, args[index]));
@@ -1048,6 +1065,33 @@ public class SqlBeanUtil {
     }
 
     /**
+     * 获取实际类型值（强制字面量渲染，不走绑定参数）
+     * <p>
+     * 用于无法使用占位符的位置：{@code SqlFun} 函数参数（常为语法关键字/单位/格式串，如
+     * {@code INTERVAL ? DAY} 在部分方言不被接受）、DDL 默认值等。
+     * 值与 SQL 语法仍按方言转义分离，只是交给 SQL 文本而非驱动。
+     * </p>
+     */
+    public static Object getActualValueLiteral(Common common, Object value) {
+        if (value instanceof SqlFun) {
+            return renderSqlFunction(common, (SqlFun) value);
+        } else if (value instanceof Column) {
+            Column column = (Column) value;
+            return SqlBeanUtil.getTableFieldFullName(common, column);
+        } else if (value instanceof ColumnFun) {
+            Column column = LambdaUtil.getColumn((ColumnFun) value);
+            return SqlBeanUtil.getTableFieldFullName(common, column);
+        } else if (value instanceof RawValue) {
+            Object raw = ((RawValue) value).getValue();
+            if (raw instanceof SqlFun) {
+                return renderSqlFunction(common, (SqlFun) raw);
+            }
+            return raw;
+        }
+        return getSqlValueLiteral(common, value, null);
+    }
+
+    /**
      * 获取Sql函数内容
      *
      * @param common
@@ -1055,6 +1099,18 @@ public class SqlBeanUtil {
      * @return
      */
     public static String getSqlFunction(Common common, SqlFun sqlFun) {
+        return renderSqlFunction(common, sqlFun);
+    }
+
+    /**
+     * 渲染 SqlFun 函数调用。
+     * <p>
+     * 函数参数一律走字面量渲染（仍按方言转义）：函数参数常是语法关键字/单位/格式串
+     * （如 {@code INTERVAL '1' DAY}、{@code ntile(4)}、{@code date_format(x, '%Y-%m-%d')}），
+     * 绑定参数只作用于数据值本身，不作用于 SQL 语法位置，避免这些方言不支持占位符。
+     * </p>
+     */
+    private static String renderSqlFunction(Common common, SqlFun sqlFun) {
         // 渲染期方言校验（每次校验；DialectSupport.supports 是 O(1) HashMap 查询，可忽略）
         if (sqlFun.getDialectSupport() != null && common != null && common.getSqlBeanMeta() != null) {
             String checkResult = sqlFun.checkDialect(common.getSqlBeanMeta());
@@ -1082,7 +1138,7 @@ public class SqlBeanUtil {
                 separator = SqlConstant.COMMA;
             }
             for (Object value : funValues) {
-                fun.append(SqlBeanUtil.getActualValue(common, value));
+                fun.append(getActualValueLiteral(common, value));
                 fun.append(separator);
             }
             // 去掉最后一个分隔符：用 setLength 精确截断，避免 ", " 只删逗号、留下尾随空格（如 md5('x' )）
@@ -1170,7 +1226,8 @@ public class SqlBeanUtil {
             if (endIndex != -1) {
                 String name = conditionSql.substring(startIndex + prefix.length(), endIndex);
                 int nextIndex = endIndex + suffix.length();
-                String value = getSqlValue(common, ReflectJdkUtil.instance().get(bean.getClass(), bean, name));
+                // ${} 模板是原生 SQL 片段拼接（文档标明的 escape hatch），无法确定引号上下文，只能字面量转义
+                String value = getSqlValueLiteral(common, ReflectJdkUtil.instance().get(bean.getClass(), bean, name), null);
                 conditionSql.replace(startIndex, endIndex + suffix.length(), value);
                 nextIndex = startIndex + value.length();
                 startIndex = conditionSql.indexOf(prefix, nextIndex);
@@ -1323,12 +1380,170 @@ public class SqlBeanUtil {
     }
 
     /**
-     * 获取sql实际值(过滤sql注入)
+     * 获取sql实际值
+     * <p>
+     * 按配置分派：{@link #isBindMode(Common)} 为 true（默认）时返回 JDBC 占位符 {@code ?}
+     * 并把真实值按顺序收集到 {@link Common#getBindParams()}；为 false 时返回保留方言转义的字面量。
+     * </p>
      *
-     * @param value
-     * @return
+     * @param common   构建上下文（承载绑定参数）
+     * @param value    原始值
+     * @param jdbcType 列类型（可空）
+     * @return {@code ?} 或已转义的字面量
      */
     public static String getSqlValue(Common common, Object value, JdbcType jdbcType) {
+        if (value == null) {
+            return SqlConstant.NULL_VALUE;
+        }
+        if (isBindMode(common)) {
+            return bindValue(common, value, jdbcType);
+        }
+        return getSqlValueLiteral(common, value, jdbcType);
+    }
+
+    /**
+     * 是否启用绑定参数模式（{@link SqlBeanConfig#getUseBindParam()}，默认 true）
+     * <p>
+     * 值不再拼进 SQL 文本，而是 {@code ?} + JDBC 绑定参数，从根上消除值注入。
+     * common 或 sqlBeanMeta 缺失（如 DDL 辅助调用）时返回 false，退化为字面量渲染。
+     * </p>
+     *
+     * @param common 构建上下文
+     * @return true 表示走绑定参数
+     */
+    public static boolean isBindMode(Common common) {
+        if (common == null) {
+            return false;
+        }
+        if (common.getBindMode() != null) {
+            return common.getBindMode();
+        }
+        if (common.getSqlBeanMeta() == null) {
+            return false;
+        }
+        SqlBeanConfig config = common.getSqlBeanMeta().getSqlBeanConfig();
+        if (config == null) {
+            return true;
+        }
+        return config.getUseBindParam() == null || config.getUseBindParam();
+    }
+
+    /**
+     * 嵌套构建（UNION 分支 / 子查询 / CTE 子查询 / 列子查询）继承父级的绑定模式覆盖值
+     * <p>
+     * 父级被强制字面量（如走 {@code SqlBeanProvider} 旧签名）时，子查询也必须一致，
+     * 否则会出现外层全字面量、内层却留下无处安放的占位符。
+     * </p>
+     */
+    public static void inheritBindMode(Common parent, Common child) {
+        if (parent != null && child != null && child.getBindMode() == null && parent.getBindMode() != null) {
+            child.setBindMode(parent.getBindMode());
+        }
+    }
+
+    /**
+     * 把一个值作为 JDBC 绑定参数收集，返回占位符 {@code ?}
+     *
+     * @param common   构建上下文，参数收集到其 bindParams
+     * @param value    原始值
+     * @param jdbcType 列类型（可空，仅用于语义保留）
+     * @return 占位符 {@code ?}
+     */
+    public static String bindValue(Common common, Object value, JdbcType jdbcType) {
+        if (value == null) {
+            return SqlConstant.NULL_VALUE;
+        }
+        if (common == null) {
+            throw new SqlBeanException("绑定参数模式需要 Common 上下文承载参数，common 不能为 null");
+        }
+        common.getBindParams().add(toBindValue(common, value));
+        return SqlConstant.PARAM_PLACEHOLDER;
+    }
+
+    /**
+     * 把原始值转换为交给 JDBC 驱动的绑定值
+     * <p>
+     * 与字面量渲染保持「同值同义」：
+     * <ul>
+     *     <li>{@link SqlEnum}：绑定其 {@code code}（与字面量路径取 code 同源）；</li>
+     *     <li>Boolean：PostgreSQL / H2 / HSQLDB 列为原生布尔型，直接绑 Boolean；其余方言
+     *     （Oracle NUMBER、SQLServer BIT、MySQL TINYINT、DB2/SQLite/Derby SMALLINT 等）绑 1/0，
+     *     与字面量路径输出 1/0 一致；</li>
+     *     <li>日期：统一转为 {@link java.sql.Timestamp}/{@link java.sql.Date}/{@link java.sql.Time}，
+     *     各 JDBC 驱动/Spring 对 java.util.Date 与 java.time 的支持参差不齐，先落成 JDBC 标准类型；</li>
+     *     <li>其余按原类型绑定。</li>
+     * </ul>
+     * </p>
+     */
+    private static Object toBindValue(Common common, Object value) {
+        Object v = value;
+        if (v instanceof SqlEnum<?>) {
+            v = ((SqlEnum<?>) v).getCode();
+            if (v == null) {
+                return null;
+            }
+        }
+        DbType dbType = common.getSqlBeanMeta() != null ? common.getSqlBeanMeta().getDbType() : null;
+        if (v instanceof Boolean) {
+            if (dbType == DbType.Postgresql || dbType == DbType.H2 || dbType == DbType.Hsql) {
+                return v;
+            }
+            return ((Boolean) v) ? 1 : 0;
+        }
+        if (v instanceof java.sql.Timestamp || v instanceof java.sql.Date || v instanceof java.sql.Time) {
+            return v;
+        }
+        if (v instanceof java.util.Date) {
+            return new java.sql.Timestamp(((java.util.Date) v).getTime());
+        }
+        if (!isAndroidEnv) {
+            if (v instanceof java.time.LocalDateTime) {
+                return java.sql.Timestamp.valueOf((java.time.LocalDateTime) v);
+            }
+            if (v instanceof java.time.LocalDate) {
+                return java.sql.Date.valueOf((java.time.LocalDate) v);
+            }
+            if (v instanceof java.time.LocalTime) {
+                return java.sql.Time.valueOf((java.time.LocalTime) v);
+            }
+        }
+        return v;
+    }
+
+    /**
+     * 把嵌套构建（UNION 分支 / 子查询 / CTE 子查询）收集到的绑定参数并入外层上下文
+     * <p>
+     * 嵌套 SQL 在文本上出现在外层 SQL 的当前位置，因此并入顺序即参数在 SQL 中出现的顺序。
+     * 并入后清空嵌套对象的参数列表，避免重复使用。
+     * </p>
+     *
+     * @param target 外层上下文
+     * @param source 嵌套构建用的上下文（如 unionSelect / 子查询 Select / CTE 的 select）
+     */
+    public static void appendBindParams(Common target, Common source) {
+        if (target == null || source == null || target == source) {
+            return;
+        }
+        List<Object> sourceParams = source.getBindParams();
+        if (!sourceParams.isEmpty()) {
+            target.getBindParams().addAll(sourceParams);
+            sourceParams.clear();
+        }
+    }
+
+    /**
+     * 字面量渲染（不参数化）：按方言转义后返回可直接拼入 SQL 的字面量
+     * <p>
+     * 用于：{@link cn.vonce.sql.config.SqlBeanConfig#setUseBindParam(Boolean)} 关闭时的兼容模式；
+     * 以及无法使用占位符的位置（DDL 默认值、{@code ${}} 模板、{@code SqlFun} 参数、注释等）。
+     * </p>
+     *
+     * @param common   构建上下文
+     * @param value    原始值
+     * @param jdbcType 列类型（可空）
+     * @return 已完成方言转义的字面量
+     */
+    public static String getSqlValueLiteral(Common common, Object value, JdbcType jdbcType) {
         if (value == null) {
             return SqlConstant.NULL_VALUE;
         }
@@ -1475,6 +1690,26 @@ public class SqlBeanUtil {
                   .replace("\t", "\\t")
                   .replace("\b", "\\b")
                   .replace("\u001a", "\\u001a");
+    }
+
+    /**
+     * 转义 LIKE 模式串中的通配符（绑定参数模式专用：返回的是要绑定的原始模式串，不做 SQL 字面量转义）
+     * <p>
+     * LIKE 匹配统一用反斜杠作为转义符（调用方附带 {@code ESCAPE '\'} 子句；MySQL / MariaDB 默认转义符即反斜杠）。
+     * 用户输入里的 {@code \} 需先自身加倍，否则 {@code \%} 会被当成已转义的百分号；再把 {@code %}、{@code _} 转义成字面量。
+     * 绑定模式不涉及 SQL 文本拼接，因此不需要也不应该做引号加倍。
+     * </p>
+     *
+     * @param str 原始用户输入
+     * @return 绑定到 LIKE {@code ?} 的模式串（不含首尾 {@code %}）
+     */
+    public static String escapeLikePattern(String str) {
+        if (str == null) {
+            return "";
+        }
+        return str.replace("\\", "\\\\")
+                  .replace("%", "\\%")
+                  .replace("_", "\\_");
     }
 
     /**
@@ -1829,7 +2064,8 @@ public class SqlBeanUtil {
             sql.append(SqlConstant.SPACES);
             sql.append(SqlConstant.DEFAULT);
             sql.append(SqlConstant.SPACES);
-            sql.append(SqlBeanUtil.getSqlValue(common, columnInfo.getDfltValue(), jdbcType));
+            // DDL 默认值不能用占位符（ALTER/CREATE 语句无绑定参数），强制字面量渲染（按方言转义）
+            sql.append(SqlBeanUtil.getSqlValueLiteral(common, columnInfo.getDfltValue(), jdbcType));
         }
         //是否为null
         if ((columnInfo.getNotnull() != null && columnInfo.getNotnull()) || columnInfo.getPk()) {

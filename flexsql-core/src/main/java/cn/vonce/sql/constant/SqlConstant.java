@@ -149,4 +149,9 @@ public class SqlConstant {
     public static final String VALUES_FUNC = "VALUES";
     public static final String UNION_ALL_SPACE = " UNION ALL ";
 
+    /**
+     * 绑定参数占位符（JDBC PreparedStatement 标准占位符）
+     */
+    public static final String PARAM_PLACEHOLDER = "?";
+
 }

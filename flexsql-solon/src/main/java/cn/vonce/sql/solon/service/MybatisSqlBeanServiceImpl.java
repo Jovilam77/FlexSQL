@@ -90,8 +90,12 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
         try {
             conn = TranUtils.getConnection(dataSource);
             for (T bean : beans) {
-                String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean));
+                List<Object> bindParams = new ArrayList<>();
+                String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean), bindParams);
                 try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                    for (int i = 0; i < bindParams.size(); i++) {
+                        ps.setObject(i + 1, bindParams.get(i));
+                    }
                     ps.executeUpdate();
                     try (ResultSet rs = ps.getGeneratedKeys()) {
                         if (rs.next()) {

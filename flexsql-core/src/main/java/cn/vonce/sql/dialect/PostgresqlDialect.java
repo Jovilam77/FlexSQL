@@ -224,7 +224,8 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
                 modifySql.append(SqlConstant.SET);
                 modifySql.append(SqlConstant.DEFAULT);
                 modifySql.append(SqlConstant.SPACES);
-                modifySql.append(SqlBeanUtil.getSqlValue(alter, columnInfo.getDfltValue(), jdbcType));
+                // DDL 默认值强制字面量渲染（ALTER 语句无绑定参数）
+                modifySql.append(SqlBeanUtil.getSqlValueLiteral(alter, columnInfo.getDfltValue(), jdbcType));
             } else {
                 modifySql.append(SqlConstant.SPACES + SqlConstant.DROP);
                 modifySql.append(SqlConstant.DEFAULT);

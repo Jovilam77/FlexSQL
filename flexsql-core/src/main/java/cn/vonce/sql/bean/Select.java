@@ -46,6 +46,11 @@ public class Select extends CommonCondition<Select> implements Serializable {
      */
     private List<Column> columnList = new ArrayList<>();
     /**
+     * 列子查询（{@link #column(Select, String)}）预先渲染时收集的绑定参数，按列下标暂存，
+     * 由 SQL 构建器渲染到对应列时按文本顺序并入主查询的绑定参数列表。
+     */
+    private transient java.util.Map<Integer, java.util.List<Object>> columnBindParams;
+    /**
      * 表连接列表
      */
     private List<Join> joinList = new ArrayList<>();
@@ -279,7 +284,36 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public Select column(Select select, String columnAlias) {
-        return column(SqlHelper.buildSelectSql(select), columnAlias);
+        SqlBeanUtil.inheritBindMode(this, select);
+        String subSql = SqlHelper.buildSelectSql(select);
+        int index = columnList.size();
+        // 子查询在列清单中的位置先于其它部分渲染，其绑定参数按列下标暂存，
+        // 渲染到该列时再并入主查询参数列表（保证 ? 顺序与 SQL 文本一致）
+        List<Object> subParams = new ArrayList<>(select.getBindParams());
+        select.clearBindParams();
+        column(subSql, columnAlias);
+        if (!subParams.isEmpty()) {
+            if (columnBindParams == null) {
+                columnBindParams = new java.util.HashMap<>();
+            }
+            columnBindParams.put(index, subParams);
+        }
+        return this;
+    }
+
+    /**
+     * 获取指定下标列子查询预先收集的绑定参数。
+     * <p>只读返回、不消费：同一 Select 对象可能被反复构建（先构建后执行、失败重试等），
+     * 子查询 SQL 已固定在列文本中不会重建；若首次构建时移除参数，再次构建就会丢失这些占位符对应的值。</p>
+     *
+     * @param index 列下标（columnList 下标）
+     * @return 参数列表；该列无子查询参数时返回 null
+     */
+    public List<Object> getColumnBindParams(int index) {
+        if (columnBindParams == null) {
+            return null;
+        }
+        return columnBindParams.get(index);
     }
 
     /**

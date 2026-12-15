@@ -39,6 +39,8 @@ public class SqlHelper {
      */
     public static String buildSelectSql(Select select) {
         SqlBeanUtil.check(select);
+        // 绑定参数每次构建重新收集（同一 Select 可反复构建，分页场景也会复用）
+        select.clearBindParams();
         // 动态Schema（多租户）：渲染期统一解析（主表 FROM 与 UNION 子查询均复用），非法则抛异常
         String dynSchema = resolveDynamicSchema();
         StringBuilder sqlSb = new StringBuilder();
@@ -89,7 +91,10 @@ public class SqlHelper {
             // RIGHT / FULL JOIN 的「行保留侧」租户条件不能放进 ON（不匹配行仍会被保留，导致其它租户行泄漏），
             // 由 joinSql 收集后并入外层 WHERE
             StringBuilder joinTenantWhere = new StringBuilder();
-            sqlSb.append(joinSql(select, dialect, joinTenantWhere));
+            // 无法放进 ON 的租户条件会出现在外层 WHERE 之后，其绑定参数必须延后到 whereSql 之后再并入，
+            // 否则参数顺序与 SQL 中 ? 出现顺序不一致（会把租户值绑到 where 的占位上）
+            List<Object> deferredTenantParams = new ArrayList<>();
+            sqlSb.append(joinSql(select, dialect, joinTenantWhere, deferredTenantParams));
             String where = whereSql(select, null);
             if (joinTenantWhere.length() > 0) {
                 if (where.isEmpty()) {
@@ -102,6 +107,9 @@ public class SqlHelper {
                 }
             } else {
                 sqlSb.append(where);
+            }
+            if (!deferredTenantParams.isEmpty()) {
+                select.getBindParams().addAll(deferredTenantParams);
             }
         }
         String groupBySql = groupBySql(select);
@@ -123,12 +131,15 @@ public class SqlHelper {
                 if (dynSchema != null && unionSelect.getTable() != null) {
                     unionSelect.getTable().setSchema(dynSchema);
                 }
+                SqlBeanUtil.inheritBindMode(select, unionSelect);
                 boolean wrap = needsUnionBranchParens(unionSelect);
                 sqlSb.append(select.getUnionAlls().get(i) ? SqlConstant.UNION_ALL : SqlConstant.UNION);
                 if (wrap) {
                     sqlSb.append(SqlConstant.BEGIN_BRACKET);
                 }
                 sqlSb.append(SqlHelper.buildSelectSql(unionSelect));
+                // 子查询在文本上位于此位置，参数并入顺序与之一致
+                SqlBeanUtil.appendBindParams(select, unionSelect);
                 if (wrap) {
                     sqlSb.append(SqlConstant.END_BRACKET);
                 }
@@ -191,6 +202,7 @@ public class SqlHelper {
      */
     public static String buildUpdateSql(Update update) {
         SqlBeanUtil.check(update);
+        update.clearBindParams();
         StringBuilder sqlSb = new StringBuilder();
         sqlSb.append(SqlConstant.UPDATE);
         if (update.getSqlBeanMeta().getDbType() == DbType.H2 || update.getSqlBeanMeta().getDbType() == DbType.Oracle) {
@@ -213,6 +225,7 @@ public class SqlHelper {
     @SuppressWarnings("unchecked")
     public static String buildInsertSql(Insert insert) {
         SqlBeanUtil.check(insert);
+        insert.clearBindParams();
         String sql = null;
         try {
             sql = fieldAndValuesSql(insert);
@@ -230,6 +243,7 @@ public class SqlHelper {
      */
     public static String buildDeleteSql(Delete delete) {
         SqlBeanUtil.check(delete);
+        delete.clearBindParams();
         StringBuilder sqlSb = new StringBuilder();
         sqlSb.append(SqlConstant.DELETE_FROM);
         if (delete.getSqlBeanMeta().getDbType() == DbType.H2 || delete.getSqlBeanMeta().getDbType() == DbType.Oracle) {
@@ -303,6 +317,7 @@ public class SqlHelper {
      */
     public static String buildBackup(Backup backup) {
         SqlBeanUtil.check(backup);
+        backup.clearBindParams();
         String targetSchema = backup.getTargetSchema();
         if (StringUtil.isEmpty(targetSchema)) {
             targetSchema = backup.getTable().getSchema();
@@ -349,6 +364,7 @@ public class SqlHelper {
      */
     public static String buildCopy(Copy copy) {
         SqlBeanUtil.check(copy);
+        copy.clearBindParams();
         String targetSchema = copy.getTargetSchema();
         if (StringUtil.isEmpty(targetSchema)) {
             targetSchema = copy.getTable().getSchema();
@@ -448,6 +464,11 @@ public class SqlHelper {
                 if (column instanceof SqlFun) {
                     newColumn.setName(SqlBeanUtil.getSqlFunction(select, (SqlFun) column));
                 }
+                // 列子查询预渲染的绑定参数：在该列（文本上）出现的位置并入，保持参数顺序
+                List<Object> colParams = select.getColumnBindParams(i);
+                if (colParams != null && !colParams.isEmpty()) {
+                    select.getBindParams().addAll(colParams);
+                }
                 String escape = SqlBeanUtil.getEscape(select);
                 //存在列别名
                 boolean existAlias = StringUtil.isNotEmpty(newColumn.getAlias());
@@ -483,7 +504,7 @@ public class SqlHelper {
      *                       由调用方并入外层 WHERE；不需要时传 null
      * @return JOIN 子句
      */
-    private static String joinSql(Select select, SqlDialect dialect, StringBuilder deferredWhere) {
+    private static String joinSql(Select select, SqlDialect dialect, StringBuilder deferredWhere, List<Object> deferredParams) {
         StringBuilder joinSql = new StringBuilder();
         if (select != null && select.getJoin().size() != 0) {
             // 动态Schema（多租户）优先级最高，覆盖关联表 schema（与 setSchema 主表逻辑一致）
@@ -534,6 +555,7 @@ public class SqlHelper {
                 //   - RIGHT JOIN：关联表是保留侧；ON 只决定匹配与否，不匹配的关联表行仍会保留（左表列补 NULL），
                 //     其它租户的行会因此出现在结果里 → 必须并入外层 WHERE 才能真正过滤；
                 //   - FULL JOIN：两侧都是保留侧，同理必须放 WHERE。
+                int paramCountBefore = select.getBindParams().size();
                 String joinTenantSql = joinTenantCondition(join, select);
                 if (!joinTenantSql.isEmpty()) {
                     boolean preservingSide = join.getJoinType() == JoinType.RIGHT_JOIN
@@ -543,6 +565,12 @@ public class SqlHelper {
                             deferredWhere.append(SqlConstant.AND);
                         }
                         deferredWhere.append(joinTenantSql);
+                        // 该条件文本实际出现在外层 WHERE 之后：先把刚收集的参数摘出，由调用方延后并入
+                        List<Object> all = select.getBindParams();
+                        if (deferredParams != null && all.size() > paramCountBefore) {
+                            deferredParams.addAll(all.subList(paramCountBefore, all.size()));
+                            all.subList(paramCountBefore, all.size()).clear();
+                        }
                     } else {
                         joinSql.append(SqlConstant.AND);
                         joinSql.append(joinTenantSql);
@@ -844,6 +872,7 @@ public class SqlHelper {
      */
     public static String buildUpsertSql(Upsert<?> upsert) {
         SqlBeanUtil.check(upsert);
+        upsert.clearBindParams();
         InsertParts parts = buildUpsertParts(upsert);
         DbType dbType = upsert.getSqlBeanMeta().getDbType();
         SqlDialect dialect = dbType.getSqlDialect();
@@ -1617,7 +1646,10 @@ public class SqlHelper {
                 if (sub.getSqlBeanMeta() == null) {
                     sub.setSqlBeanMeta(common.getSqlBeanMeta());
                 }
+                SqlBeanUtil.inheritBindMode(common, sub);
                 subSql = SqlHelper.buildSelectSql(sub);
+                // 子查询参数并入外层的当前位置（文本上此处即 EXISTS (子查询)）
+                SqlBeanUtil.appendBindParams(common, sub);
             } else if (operand instanceof RawValue) {
                 Object raw = ((RawValue) operand).getValue();
                 subSql = raw != null ? raw.toString() : "";
@@ -1647,7 +1679,10 @@ public class SqlHelper {
                 if (sub.getSqlBeanMeta() == null) {
                     sub.setSqlBeanMeta(common.getSqlBeanMeta());
                 }
+                SqlBeanUtil.inheritBindMode(common, sub);
                 String subSql = SqlHelper.buildSelectSql(sub);
+                // 子查询参数并入外层的当前位置（列引用不产生参数，文本顺序即参数顺序）
+                SqlBeanUtil.appendBindParams(common, sub);
                 StringBuilder sb = new StringBuilder();
                 sb.append(SqlBeanUtil.getActualValue(common, conditionInfo.getColumn()));
                 sb.append(operator);
@@ -1692,10 +1727,13 @@ public class SqlHelper {
             value = conditionInfo.getValue();
             //对like操作符处理
             if (operator.indexOf(SqlConstant.LIKE) > -1) {
+                boolean bindMode = SqlBeanUtil.isBindMode(common);
                 // 转义用户输入中的通配符，防止通配符注入（按方言：标准 SQL 里反斜杠不是转义符）
                 String originalValue = value != null ? value.toString() : "";
-                String escapedValue = SqlBeanUtil.filterLikeWildcard(originalValue, common.getSqlBeanMeta().getDbType());
-                
+                String escapedValue = bindMode
+                        ? SqlBeanUtil.escapeLikePattern(originalValue)
+                        : SqlBeanUtil.filterLikeWildcard(originalValue, common.getSqlBeanMeta().getDbType());
+
                 if (conditionInfo.getSqlOperator() == SqlOperator.LIKE || conditionInfo.getSqlOperator() == SqlOperator.LIKE_L || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE || conditionInfo.getSqlOperator() == SqlOperator.NOT_LIKE_L) {
                     escapedValue = SqlConstant.PERCENT + escapedValue;
                 }
@@ -1703,8 +1741,13 @@ public class SqlHelper {
                     escapedValue = escapedValue + SqlConstant.PERCENT;
                 }
                 // 通配符用反斜杠转义，必须显式声明 ESCAPE，否则 SQLite 等方言把 \% 当作字面反斜杠 + 通配符
-                value = SqlConstant.SINGLE_QUOTATION_MARK + escapedValue + SqlConstant.SINGLE_QUOTATION_MARK
-                        + getLikeEscapeClause(common);
+                if (bindMode) {
+                    // 绑定模式：模式串作为 JDBC 绑定参数（值不进入 SQL 文本），仍保留 ESCAPE 子句维持转义语义
+                    value = SqlBeanUtil.bindValue(common, escapedValue, null) + getLikeEscapeClause(common);
+                } else {
+                    value = SqlConstant.SINGLE_QUOTATION_MARK + escapedValue + SqlConstant.SINGLE_QUOTATION_MARK
+                            + getLikeEscapeClause(common);
+                }
             } else {
                 value = SqlBeanUtil.getActualValue(common, value);
             }
