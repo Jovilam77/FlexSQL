@@ -91,6 +91,28 @@ public class SqlBindParamSqlTest {
     // ==================== 默认开 / 显式关 ====================
 
     @Test
+    public void postgresqlBoolean_rendersLiteralInsteadOfBinding() {
+        // PG 的布尔字段建表类型是 BIT：JDBC 绑定 boolean 报 bit = boolean，绑 1/0 也不匹配，
+        // Boolean 是常量无注入面，沿用字面量 '1'/'0'（对 BIT / BOOLEAN 列都兼容）
+        Select pgSelect = new Select();
+        pgSelect.setBeanClass(AcceptanceUser.class);
+        pgSelect.where().eq("ROLE", Boolean.TRUE);
+        List<Object> pgParams = new ArrayList<>();
+        String pgSql = SqlBeanProvider.selectSql(meta(DbType.Postgresql), AcceptanceUser.class, null, pgSelect, pgParams);
+        assertTrue("PG 布尔应渲染为字面量 '1': " + pgSql, pgSql.contains("'1'"));
+        assertEquals("PG 布尔不应进入绑定参数", 0, pgParams.size());
+        assertEquals("PG 布尔不应留下占位符: " + pgSql, 0, placeholderCount(pgSql));
+
+        // 其他方言仍走绑定参数（MySQL 折算为 1）
+        Select mysqlSelect = new Select();
+        mysqlSelect.setBeanClass(AcceptanceUser.class);
+        mysqlSelect.where().eq("ROLE", Boolean.TRUE);
+        List<Object> mysqlParams = new ArrayList<>();
+        String mysqlSql = SqlBeanProvider.selectSql(meta(DbType.MySQL), AcceptanceUser.class, null, mysqlSelect, mysqlParams);
+        assertOrdered(mysqlSql, mysqlParams, 1);
+    }
+
+    @Test
     public void defaultConfig_rendersPlaceholdersAndCollectsParams() {
         Select select = new Select();
         select.setBeanClass(AcceptanceUser.class);

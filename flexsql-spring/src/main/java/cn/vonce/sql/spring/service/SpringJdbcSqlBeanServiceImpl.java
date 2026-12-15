@@ -82,7 +82,8 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         List<Long> keys = new ArrayList<>();
         for (Map<String, Object> row : keyHolder.getKeyList()) {
             Object v = row.isEmpty() ? null : row.values().iterator().next();
-            keys.add(v == null ? null : ((Number) v).longValue());
+            // Oracle 等驱动可能返回 ROWID 等非数值，不能强转 Number
+            keys.add(v instanceof Number ? ((Number) v).longValue() : null);
         }
         return keys;
     }
@@ -741,10 +742,13 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         }
         List<Object> bindParams = new ArrayList<>();
         String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, bean, bindParams);
-        GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
-        super.setAutoIncrId(clazz, Arrays.asList(bean), generatedKeys(keyHolder));
-        return count;
+        if (SqlBeanUtil.isAutoIncrId(clazz)) {
+            GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
+            int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
+            super.setAutoIncrId(clazz, Arrays.asList(bean), generatedKeys(keyHolder));
+            return count;
+        }
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @Transactional
@@ -757,10 +761,13 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
         }
         List<Object> bindParams = new ArrayList<>();
         String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, beanList, bindParams);
-        GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
-        super.setAutoIncrId(clazz, beanList, generatedKeys(keyHolder));
-        return count;
+        if (SqlBeanUtil.isAutoIncrId(clazz)) {
+            GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
+            int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
+            super.setAutoIncrId(clazz, beanList, generatedKeys(keyHolder));
+            return count;
+        }
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @Transactional
@@ -770,10 +777,13 @@ public class SpringJdbcSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<
     public int insert(Insert insert) {
         List<Object> bindParams = new ArrayList<>();
         String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, insert, bindParams);
-        GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
-        int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
-        super.setAutoIncrId(clazz, insert.getBean(), generatedKeys(keyHolder));
-        return count;
+        if (SqlBeanUtil.isAutoIncrId(clazz)) {
+            GeneratedKeyHolder keyHolder = new GeneratedKeyHolder();
+            int count = jdbcTemplate.update(generatedKeyStatementCreator(sql, bindParams), keyHolder);
+            super.setAutoIncrId(clazz, insert.getBean(), generatedKeys(keyHolder));
+            return count;
+        }
+        return jdbcTemplate.update(sql, bindParams.toArray());
     }
 
     @DbSwitch(DbRole.MASTER)

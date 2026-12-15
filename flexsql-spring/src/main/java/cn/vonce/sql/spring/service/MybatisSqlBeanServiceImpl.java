@@ -95,22 +95,28 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
         }
         DataSource dataSource = sqlSession.getConfiguration().getEnvironment().getDataSource();
         Connection conn = DataSourceUtils.getConnection(dataSource);
+        boolean autoIncrId = SqlBeanUtil.isAutoIncrId(clazz);
         List<Long> keys = new ArrayList<>();
         try {
             for (T bean : beans) {
                 List<Object> bindParams = new ArrayList<>();
                 String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean), bindParams);
-                try (PreparedStatement ps = conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+                try (PreparedStatement ps = autoIncrId
+                        ? conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)
+                        : conn.prepareStatement(sql)) {
                     for (int i = 0; i < bindParams.size(); i++) {
                         StatementCreatorUtils.setParameterValue(ps, i + 1, SqlTypeValue.TYPE_UNKNOWN, bindParams.get(i));
                     }
                     ps.executeUpdate();
-                    try (ResultSet rs = ps.getGeneratedKeys()) {
-                        if (rs.next()) {
-                            Object v = rs.getObject(1);
-                            keys.add(v == null ? null : ((Number) v).longValue());
-                        } else {
-                            keys.add(null);
+                    if (autoIncrId) {
+                        try (ResultSet rs = ps.getGeneratedKeys()) {
+                            if (rs.next()) {
+                                Object v = rs.getObject(1);
+                                // Oracle 等驱动可能返回 ROWID 等非数值，不能强转 Number
+                                keys.add(v instanceof Number ? ((Number) v).longValue() : null);
+                            } else {
+                                keys.add(null);
+                            }
                         }
                     }
                 }

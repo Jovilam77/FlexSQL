@@ -415,6 +415,23 @@ public class SqlBeanUtil {
      * @param keys  与 bean 顺序一致的生成键列表（无值可为 null）
      * @param beans 待回填的 bean 实例（与 keys 顺序一致）
      */
+    /**
+     * 实体类的 {@code @SqlId} 是否为数据库自增（{@link IdType#AUTO}）
+     * <p>非自增主键（雪花/UUID/ULID/NORMAL）由应用侧生成，无需向 JDBC 请求 generatedKeys；
+     * Oracle 等驱动对无自增列的表调用 {@code getGeneratedKeys()} 会返回 ROWID，既无意义还会导致类型转换失败。</p>
+     *
+     * @param clazz 实体类
+     * @return true 表示需要从数据库取回生成的自增主键
+     */
+    public static boolean isAutoIncrId(Class<?> clazz) {
+        Field idField = getIdField(clazz);
+        if (idField == null) {
+            return false;
+        }
+        SqlId sqlId = idField.getAnnotation(SqlId.class);
+        return sqlId != null && sqlId.type() == IdType.AUTO;
+    }
+
     public static void setAutoIncrId(Class<?> clazz, List<Long> keys, Object... beans) {
         if (keys == null || keys.isEmpty() || beans == null || beans.length == 0) {
             return;
@@ -1455,6 +1472,13 @@ public class SqlBeanUtil {
         }
         if (common == null) {
             throw new SqlBeanException("绑定参数模式需要 Common 上下文承载参数，common 不能为 null");
+        }
+        // PostgreSQL 下 Boolean 字段建表类型是 BIT（JavaMapPostgresqlType.BIT），JDBC 绑定 boolean 会报
+        // "bit = boolean"，绑 1/0 也不匹配 bit 列。Boolean 只有 true/false 两个常量、不承载用户输入，
+        // 直接沿用字面量（PG 渲染 '1'/'0'，对 BIT 与 BOOLEAN 列都兼容），避免把常量也送进绑定链路。
+        if (value instanceof Boolean && common.getSqlBeanMeta() != null
+                && common.getSqlBeanMeta().getDbType() == DbType.Postgresql) {
+            return getSqlValueLiteral(common, value, jdbcType);
         }
         common.getBindParams().add(toBindValue(common, value));
         return SqlConstant.PARAM_PLACEHOLDER;
