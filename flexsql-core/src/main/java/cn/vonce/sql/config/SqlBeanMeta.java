@@ -191,7 +191,20 @@ public class SqlBeanMeta implements Serializable {
         sqlBeanMeta.setDriverMinorVersion(metaData.getDriverMinorVersion());
         sqlBeanMeta.setDriverVersion(metaData.getDriverVersion());
         sqlBeanMeta.setDriverName(metaData.getDriverName());
-        sqlBeanMeta.setDbType(DbType.getDbType(sqlBeanMeta.getProductName()));
+        sqlBeanMeta.setDbType(DbType.getDbType(sqlBeanMeta.getProductName(), sqlBeanMeta.getDatabaseProductVersion()));
+        // MySQL 驱动连接 MariaDB 时，驱动报告的 major/minor 是兼容版本 5.5.5，
+        // 需从 productVersion（如 5.5.5-10.6.28-MariaDB）中提取 MariaDB 真实版本号
+        if (sqlBeanMeta.getDbType() == DbType.MariaDB && sqlBeanMeta.getProductName() != null
+                && sqlBeanMeta.getProductName().toLowerCase().contains("mysql")
+                && sqlBeanMeta.getDatabaseProductVersion() != null) {
+            java.util.regex.Matcher matcher = java.util.regex.Pattern
+                    .compile("(\\d+)\\.(\\d+)\\.\\d+[^\\d]*mariadb", java.util.regex.Pattern.CASE_INSENSITIVE)
+                    .matcher(sqlBeanMeta.getDatabaseProductVersion());
+            if (matcher.find()) {
+                sqlBeanMeta.setDatabaseMajorVersion(Integer.parseInt(matcher.group(1)));
+                sqlBeanMeta.setDatabaseMinorVersion(Integer.parseInt(matcher.group(2)));
+            }
+        }
         //如果用户未进行配置
         if (sqlBeanConfig == null) {
             sqlBeanMeta.setSqlBeanConfig(new SqlBeanConfig());

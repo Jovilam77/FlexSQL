@@ -364,7 +364,10 @@ public class SqlBeanUtil {
         StringBuilder fromSql = new StringBuilder();
         if (SqlBeanUtil.isToUpperCase(common)) {
             tableName = tableName.toUpperCase();
-            schema = schema.toUpperCase();
+            // 流式 JOIN（仅表名、无 schema）时 schema 为 null，不能直接 toUpperCase
+            if (schema != null) {
+                schema = schema.toUpperCase();
+            }
         }
         if (StringUtil.isNotEmpty(schema)) {
             fromSql.append(schema);
@@ -1067,10 +1070,10 @@ public class SqlBeanUtil {
             return getSqlFunction(common, (SqlFun) value);
         } else if (value instanceof Column) {
             Column column = (Column) value;
-            return SqlBeanUtil.getTableFieldFullName(common, column);
+            return getUnaliasedAwareFullName(common, column);
         } else if (value instanceof ColumnFun) {
             Column column = LambdaUtil.getColumn((ColumnFun) value);
-            return SqlBeanUtil.getTableFieldFullName(common, column);
+            return getUnaliasedAwareFullName(common, column);
         } else if (value instanceof RawValue) {
             Object raw = ((RawValue) value).getValue();
             if (raw instanceof SqlFun) {
@@ -1079,6 +1082,21 @@ public class SqlBeanUtil {
             return raw;
         }
         return getSqlValue(common, value);
+    }
+
+    /**
+     * UPDATE / DELETE 的目标表不输出表别名（或仅少量方言输出），其 WHERE / SET 条件中的列引用
+     * 必须去掉限定别名，否则会生成 alias.col 指向不存在的别名；BACKUP / COPY 的 FROM 子句
+     * 同样只输出源表名、不带表别名。
+     */
+    private static String getUnaliasedAwareFullName(Common common, Column column) {
+        if ((common instanceof Backup || common instanceof Copy
+                || common instanceof Update || common instanceof Delete)
+                && StringUtil.isNotEmpty(column.getTableAlias())) {
+            Column unaliased = new Column("", column.getName(), "", column.isNameEscape());
+            return getTableFieldFullName(common, unaliased);
+        }
+        return getTableFieldFullName(common, column);
     }
 
     /**
@@ -1144,8 +1162,33 @@ public class SqlBeanUtil {
                 // OFF：放行
             }
         }
+        // SQLServer 没有 LENGTH() 函数，对应内置函数为 LEN()，沿用 SqlFun.length 声明时在此映射
+        String funName = sqlFun.getFunName();
+        if (common != null && common.getSqlBeanMeta() != null
+                && common.getSqlBeanMeta().getDbType() == DbType.SQLServer
+                && "length".equalsIgnoreCase(funName)) {
+            funName = "len";
+        }
+        // SQLite / Derby 没有 concat() 函数，使用标准字符串连接运算符 ||（两者均支持多参数拼接）
+        if (common != null && common.getSqlBeanMeta() != null
+                && "concat".equalsIgnoreCase(funName)) {
+            DbType funDbType = common.getSqlBeanMeta().getDbType();
+            if ((funDbType == DbType.SQLite || funDbType == DbType.Derby)
+                    && sqlFun.getValues() != null && sqlFun.getValues().length > 0) {
+                StringBuilder concatSb = new StringBuilder();
+                concatSb.append(SqlConstant.BEGIN_BRACKET);
+                for (int i = 0; i < sqlFun.getValues().length; i++) {
+                    if (i > 0) {
+                        concatSb.append(" || ");
+                    }
+                    concatSb.append(getActualValueLiteral(common, sqlFun.getValues()[i]));
+                }
+                concatSb.append(SqlConstant.END_BRACKET);
+                return concatSb.toString();
+            }
+        }
         StringBuilder fun = new StringBuilder();
-        fun.append(sqlFun.getFunName());
+        fun.append(funName);
         fun.append(SqlConstant.BEGIN_BRACKET);
         Object[] funValues = sqlFun.getValues();
         if (funValues != null && funValues.length > 0) {
@@ -1481,6 +1524,11 @@ public class SqlBeanUtil {
             return getSqlValueLiteral(common, value, jdbcType);
         }
         common.getBindParams().add(toBindValue(common, value));
+        // PostgreSQL 不接受把 varchar 参数直接写入 json 列，需要显式转换类型
+        if (jdbcType == JdbcType.JSON && common.getSqlBeanMeta() != null
+                && common.getSqlBeanMeta().getDbType() == DbType.Postgresql) {
+            return "CAST(? AS json)";
+        }
         return SqlConstant.PARAM_PLACEHOLDER;
     }
 
@@ -2076,11 +2124,23 @@ public class SqlBeanUtil {
             }
             sql.append(SqlConstant.END_BRACKET);
         }
-        //是否自增
+        //是否自增（按方言生成对应的自增列 DDL）
         if (columnInfo.getAutoIncr() != null && columnInfo.getAutoIncr()) {
-            if (common.getSqlBeanMeta().getDbType() == DbType.MySQL || common.getSqlBeanMeta().getDbType() == DbType.MariaDB) {
+            DbType dbType = common.getSqlBeanMeta().getDbType();
+            if (dbType == DbType.MySQL || dbType == DbType.MariaDB) {
                 sql.append(SqlConstant.SPACES);
                 sql.append(SqlConstant.AUTO_INCREMENT);
+            } else if (dbType == DbType.SQLite) {
+                // SQLite 仅支持 INTEGER PRIMARY KEY AUTOINCREMENT 形式的内联自增主键
+                sql.append(SqlConstant.SPACES);
+                sql.append("PRIMARY KEY AUTOINCREMENT");
+            } else if (dbType == DbType.SQLServer) {
+                sql.append(SqlConstant.SPACES);
+                sql.append("IDENTITY(1,1)");
+            } else {
+                // H2 / HSQL / Derby / PostgreSQL(10+) / Oracle(12c+) / DB2 标准 identity 列语法
+                sql.append(SqlConstant.SPACES);
+                sql.append("GENERATED BY DEFAULT AS IDENTITY");
             }
         }
         //默认值
@@ -2300,8 +2360,21 @@ public class SqlBeanUtil {
     public static SqlEnum<?> matchEnum(Field field, Object value) {
         SqlEnum<?>[] sqlEnums = (SqlEnum<?>[]) field.getType().getEnumConstants();
         for (SqlEnum<?> item : sqlEnums) {
-            if (item.getCode().equals(value)) {
+            Object code = item.getCode();
+            if (code == null ? value == null : code.equals(value)) {
                 return item;
+            }
+            // 不同数据库/驱动对整数列返回的类型不同（Oracle NUMBER 返回 BigDecimal，
+            // MySQL 返回 Integer，PG 返回 Long 等），按数值语义比较避免枚举读回为 null
+            if (code instanceof Number && value instanceof Number) {
+                try {
+                    if (new java.math.BigDecimal(code.toString())
+                            .compareTo(new java.math.BigDecimal(value.toString())) == 0) {
+                        return item;
+                    }
+                } catch (NumberFormatException ignore) {
+                    // 非十进制数值格式，忽略按精确匹配处理
+                }
             }
         }
         return null;

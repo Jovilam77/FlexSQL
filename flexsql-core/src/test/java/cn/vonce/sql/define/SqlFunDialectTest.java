@@ -592,8 +592,9 @@ public class SqlFunDialectTest {
                 && pr.checkDialect(metaOf(DbType.SQLite, 3, 25)) == null
                 && pr.checkDialect(metaOf(DbType.SQLServer, 2005, 0)) == null
                 && pr.checkDialect(metaOf(DbType.MySQL, 5, 7)) != null       // < 8 抛
-                && pr.checkDialect(metaOf(DbType.H2, 2, 0)) != null
+                && pr.checkDialect(metaOf(DbType.H2, 2, 0)) == null
                 && pr.checkDialect(metaOf(DbType.Hsql, 2, 0)) != null
+                && pr.checkDialect(metaOf(DbType.DB2, 11, 5)) == null
                 && cd.checkDialect(metaOf(DbType.Postgresql, 9, 4)) == null
                 && cd.checkDialect(metaOf(DbType.Oracle, 19, 0)) == null;
     }
@@ -956,7 +957,14 @@ public class SqlFunDialectTest {
         SqlFun lv = SqlFun.lastValue("col");
         return rn.checkDialect(metaOf(DbType.MySQL, 8, 0)) == null      // 8.0+
                 && rn.checkDialect(metaOf(DbType.MySQL, 5, 7)) != null    // 5.x 不支持
-                && rn.checkDialect(metaOf(DbType.H2, 2, 0)) != null      // H2 不支持
+                && rn.checkDialect(metaOf(DbType.H2, 2, 0)) == null       // H2 2.x 支持
+                && rn.checkDialect(metaOf(DbType.H2, 1, 4)) != null       // H2 1.x 不支持
+                && rn.checkDialect(metaOf(DbType.DB2, 11, 5)) == null     // DB2 9.7+ 支持
+                && rn.checkDialect(metaOf(DbType.DB2, 9, 5)) != null      // DB2 9.5 不支持
+                && rn.checkDialect(metaOf(DbType.Hsql, 2, 3)) != null     // Hsql 不支持
+                && rn.checkDialect(metaOf(DbType.Derby, 10, 9)) != null   // Derby 不支持
+                && rn.checkDialect(metaOf(DbType.SQLServer, 15, 0)) == null   // 引擎主版本 15 → 2019
+                && rn.checkDialect(metaOf(DbType.SQLServer, 9, 0)) == null    // 引擎主版本 9 → 2005
                 && rk.checkDialect(metaOf(DbType.Postgresql, 9, 4)) == null
                 && rk.checkDialect(metaOf(DbType.Postgresql, 9, 3)) != null
                 && drk.checkDialect(metaOf(DbType.SQLServer, 2005, 0)) == null
@@ -973,6 +981,10 @@ public class SqlFunDialectTest {
         return lag.checkDialect(metaOf(DbType.MySQL, 8, 0)) == null
                 && lag.checkDialect(metaOf(DbType.SQLServer, 2012, 0)) == null
                 && lag.checkDialect(metaOf(DbType.SQLServer, 2008, 0)) != null  // SQL Server 2012 之前不支持
+                && lag.checkDialect(metaOf(DbType.SQLServer, 13, 0)) == null    // 引擎主版本 13 → 2016
+                && lag.checkDialect(metaOf(DbType.SQLServer, 10, 0)) != null    // 引擎主版本 10 → 2008
+                && lag.checkDialect(metaOf(DbType.DB2, 11, 5)) == null
+                && lag.checkDialect(metaOf(DbType.H2, 2, 1)) == null
                 && lead.checkDialect(metaOf(DbType.Postgresql, 9, 4)) == null
                 && lead.checkDialect(metaOf(DbType.SQLite, 3, 25)) == null;
     }
@@ -985,6 +997,8 @@ public class SqlFunDialectTest {
                 && f.checkDialect(metaOf(DbType.MariaDB, 10, 3)) == null
                 && f.checkDialect(metaOf(DbType.MariaDB, 10, 2)) != null
                 && f.checkDialect(metaOf(DbType.SQLite, 3, 30)) == null
+                && f.checkDialect(metaOf(DbType.DB2, 11, 5)) == null
+                && f.checkDialect(metaOf(DbType.H2, 2, 1)) == null
                 && f.checkDialect(metaOf(DbType.SQLServer, 2019, 0)) != null;  // SQL Server 不支持
     }
 

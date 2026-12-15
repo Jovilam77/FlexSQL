@@ -162,7 +162,7 @@ INSERT INTO t_audit(`name`, `create_by`, `create_time`, `update_by`, `update_tim
 [断言] create_time 被填充（非 NULL）=> true
 [断言] bean.createBy 已回填 => true
 ---audit UPDATE---
-UPDATE t_audit SET `id` = ?, `name` = ?, `update_by` = ?, `update_time` = ?  WHERE (`t_audit`.`id` = ?)
+UPDATE t_audit SET `id` = ?, `name` = ?, `update_by` = ?, `update_time` = ?  WHERE (`id` = ?)
 [断言] readonly 的 create_by 不在 SET => true
 [断言] readonly 的 create_time 不在 SET => true
 [断言] update_by 被刷新为 operator_001 => false
@@ -183,11 +183,11 @@ SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?)
 SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?) AND (`t_tenant`.`name` = ?)
 [断言] SELECT 有 where 时仍强制租户过滤 => false
 ---tenant UPDATE---
-UPDATE t_tenant SET `id` = ?, `name` = ?  WHERE (`t_tenant`.`tenant_id` = ?) AND (`t_tenant`.`id` = ?)
+UPDATE t_tenant SET `id` = ?, `name` = ?  WHERE (`tenant_id` = ?) AND (`id` = ?)
 [断言] UPDATE 的 SET 跳过 tenant_id => true
 [断言] UPDATE 的 WHERE 强制租户过滤 => false
 ---tenant DELETE---
-DELETE FROM t_tenant WHERE (`t_tenant`.`tenant_id` = ?) AND (`t_tenant`.`id` = ?)
+DELETE FROM t_tenant WHERE (`tenant_id` = ?) AND (`id` = ?)
 [断言] DELETE 的 WHERE 强制租户过滤 => false
 ---join + schema + tenant---
 SELECT (`o`.`id`) AS `id`, (`o`.`order_no`) AS `orderNo`, (`o`.`tenant_id`) AS `tenantId`, (`jt`.`id`) AS `jt_id`, (`jt`.`name`) AS `jt_name`, (`jt`.`tenant_id`) AS `jt_tenantId`  FROM tenant_a.t_order `o` INNER JOIN tenant_a.t_tenant `jt` ON `jt`.`id` = `o`.`tenant_id` AND (`jt`.`tenant_id` = 't-abc') WHERE (`o`.`tenant_id` = 't-abc')
@@ -208,10 +208,10 @@ SELECT  FROM t_order `o` WHERE ( NOT EXISTS (SELECT 1 FROM t_tenant WHERE tenant
 SELECT  FROM t_order `o` WHERE (`o`.`order_no` = ? AND  EXISTS (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?)))
 [断言] EXISTS 与 AND 组合 => false
 ---in(Select)---
-SELECT  FROM t_order `o` WHERE (`o`.`order_no` IN (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?))
+SELECT  FROM t_order `o` WHERE (`o`.`order_no` IN (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?)))
 [断言] IN 子查询生成 => false
 ---notIn(Select)---
-SELECT  FROM t_order `o` WHERE (`o`.`order_no` NOT IN (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?))
+SELECT  FROM t_order `o` WHERE (`o`.`order_no` NOT IN (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?)))
 [断言] NOT IN 子查询生成 => false
 ---eq(Select) 比较子查询---
 SELECT  FROM t_order `o` WHERE (`o`.`order_no` = (SELECT  FROM t_tenant `t_tenant` WHERE (`t_tenant`.`tenant_id` = ?)))

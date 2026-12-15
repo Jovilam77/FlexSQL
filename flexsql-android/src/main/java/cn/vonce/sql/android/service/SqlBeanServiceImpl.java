@@ -1020,7 +1020,7 @@ public class SqlBeanServiceImpl<T, ID> implements SqlBeanService<T, ID>, DbManag
             return beans.size();
         }
         List<Object> bindParams = new ArrayList<>();
-        return (int) sqliteTemplate.insert(SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, insert, bindParams), bindParams.toArray());
+        return (int) sqliteTemplate.insert(SqlBeanProvider.insertSql(getSqlBeanMeta(), clazz, insert, bindParams), bindParams.toArray());
     }
 
     protected void conditionHandle(CommonCondition<?> condition, ConditionHandle<T> cond) {

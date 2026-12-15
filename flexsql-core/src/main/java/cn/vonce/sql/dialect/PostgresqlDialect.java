@@ -38,16 +38,18 @@ public class PostgresqlDialect extends AbstractDialect<JavaMapPostgresqlType> {
     @Override
     public JavaMapPostgresqlType getType(Field field) {
         Class<?> clazz = SqlBeanUtil.getEntityClassFieldType(field);
+        // @SqlJSON 必须优先判断：Map 等类型在 JavaMapPostgresqlType 中会被 BYTEA（含 Object.class）
+        // 的宽松赋值匹配先命中，导致 JSON 字段被建成 BYTEA 列
+        SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
+        if (sqlJSON != null) {
+            return JavaMapPostgresqlType.JSON;
+        }
         for (JavaMapPostgresqlType javaType : JavaMapPostgresqlType.values()) {
             for (Class<?> thisClazz : javaType.getClasses()) {
                 if (thisClazz == clazz || thisClazz.isAssignableFrom(clazz)) {
                     return javaType;
                 }
             }
-        }
-        SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
-        if (sqlJSON != null) {
-            return JavaMapPostgresqlType.JSON;
         }
         throw new SqlBeanException(field.getDeclaringClass().getName() + "，实体类不支持此字段类型：" + clazz.getSimpleName());
     }

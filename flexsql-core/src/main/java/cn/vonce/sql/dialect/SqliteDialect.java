@@ -130,12 +130,15 @@ public class SqliteDialect extends AbstractDialect<JavaMapSqliteType> {
             targetColumn.setAlias(column.getName());
             targetColumnList.add(targetColumn);
         }
+        // 重建表时把备份旧表（oldTableName）的数据复制回新建表（原表名）：
+        // Copy 语义为 FROM copy.getTable() → INSERT INTO targetTableName
         Copy copy = new Copy();
         copy.setSqlBeanMeta(sqlBeanMeta);
         copy.setBeanClass(beanClass);
-        copy.setTable(beanClass);
+        copy.setTable(oldTableName);
+        copy.setTargetSchema(table.getSchema());
         copy.setColumns(columnList.toArray(new Column[]{}));
-        copy.setTargetTableName(oldTableName);
+        copy.setTargetTableName(table.getName());
         copy.setTargetColumns(targetColumnList.toArray(new Column[]{}));
         sqlList.add(SqlHelper.buildCopy(copy));
         return sqlList;

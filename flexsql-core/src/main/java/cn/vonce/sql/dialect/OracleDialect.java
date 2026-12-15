@@ -306,6 +306,11 @@ public class OracleDialect extends AbstractDialect<JavaMapOracleType> {
     }
 
     @Override
+    public String getNoFromTableName() {
+        return "DUAL";
+    }
+
+    @Override
     public boolean useMergeForUpsert() {
         return true;
     }

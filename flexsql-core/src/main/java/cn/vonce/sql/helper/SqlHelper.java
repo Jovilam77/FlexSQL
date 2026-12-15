@@ -82,6 +82,14 @@ public class SqlHelper {
         } else {
             sqlSb.append(column(select));
         }
+        if (select.isNoFrom()) {
+            // Oracle / DB2 要求 SELECT 必须带 FROM；noFrom() 时补占位表，其余方言保持省略
+            String noFromTable = dialect.getNoFromTableName();
+            if (StringUtil.isNotEmpty(noFromTable)) {
+                sqlSb.append(SqlConstant.FROM);
+                sqlSb.append(noFromTable);
+            }
+        }
         if (!select.isNoFrom()) {
             sqlSb.append(SqlConstant.FROM);
             String baseSchema = dynSchema != null ? dynSchema : select.getTable().getSchema();
@@ -285,8 +293,12 @@ public class SqlHelper {
             sqlSb.append(SqlConstant.COMMA);
         }
         Field idField = SqlBeanUtil.getIdField(create.getBeanClass());
-        //主键
-        if (idField != null) {
+        boolean sqliteInlinePk = idField != null && dbType == DbType.SQLite
+                && SqlBeanUtil.isAutoIncrId(create.getBeanClass());
+        //主键（SQLite 的自增主键必须内联为 INTEGER PRIMARY KEY AUTOINCREMENT，不能再重复声明表级主键）
+        if (sqliteInlinePk) {
+            sqlSb.deleteCharAt(sqlSb.length() - SqlConstant.COMMA.length());
+        } else if (idField != null) {
             String idFieldName = SqlBeanUtil.getTableFieldName(create, idField, sqlTable);
             sqlSb.append(SqlConstant.PRIMARY_KEY);
             sqlSb.append(SqlConstant.BEGIN_BRACKET);
@@ -323,12 +335,18 @@ public class SqlHelper {
             targetSchema = backup.getTable().getSchema();
         }
         StringBuilder backupSql = new StringBuilder();
+        DbType backupDbType = backup.getSqlBeanMeta().getDbType();
+        // HSQL / DB2 要求 CREATE TABLE target AS (SELECT ...) WITH DATA（子查询需括号且显式声明 WITH DATA）
+        boolean ctasWithData = backupDbType == DbType.Hsql || backupDbType == DbType.DB2;
         //非SQLServer、Postgresql数据库则使用：create table A as select * from B
-        if (DbType.SQLServer != backup.getSqlBeanMeta().getDbType() && DbType.Postgresql != backup.getSqlBeanMeta().getDbType()) {
+        if (DbType.SQLServer != backupDbType && DbType.Postgresql != backupDbType) {
             backupSql.append(SqlConstant.CREATE_TABLE);
             backupSql.append(SqlBeanUtil.getTableName(backup, targetSchema, backup.getTargetTableName()));
             backupSql.append(SqlConstant.SPACES);
             backupSql.append(SqlConstant.AS);
+            if (ctasWithData) {
+                backupSql.append(SqlConstant.BEGIN_BRACKET);
+            }
         }
         backupSql.append(SqlConstant.SELECT);
         if (backup.getColumns() != null && backup.getColumns().length > 0) {
@@ -348,10 +366,14 @@ public class SqlHelper {
         backupSql.append(SqlConstant.FROM);
         backupSql.append(SqlBeanUtil.getTableName(backup.getTable(), backup));
         //如果是Derby数据库，仅支持创建表结构，其他数据库则可通过条件备份数据和是否需要数据
-        if (DbType.Derby == backup.getSqlBeanMeta().getDbType()) {
+        if (backupDbType == DbType.Derby) {
             backupSql.append(" WITH NO DATA");
         } else {
             backupSql.append(whereSql(backup, null));
+            if (ctasWithData) {
+                backupSql.append(SqlConstant.END_BRACKET);
+                backupSql.append(" WITH DATA");
+            }
         }
         return backupSql.toString();
     }
@@ -372,7 +394,7 @@ public class SqlHelper {
         StringBuilder copySql = new StringBuilder();
         StringBuilder columnSql = new StringBuilder();
         copySql.append(SqlConstant.INSERT_INTO);
-        copySql.append(SqlBeanUtil.getTableName(copy.getTable(), copy));
+        copySql.append(SqlBeanUtil.getTableName(copy, targetSchema, copy.getTargetTableName()));
         if (copy.getColumns() != null && copy.getColumns().length > 0) {
             for (Column column : copy.getColumns()) {
                 columnSql.append(column.getName());
@@ -400,7 +422,7 @@ public class SqlHelper {
             copySql.append(SqlConstant.ALL);
         }
         copySql.append(SqlConstant.FROM);
-        copySql.append(SqlBeanUtil.getTableName(copy, targetSchema, copy.getTargetTableName()));
+        copySql.append(SqlBeanUtil.getTableName(copy.getTable(), copy));
         copySql.append(whereSql(copy, null));
         return copySql.toString();
     }
@@ -461,7 +483,8 @@ public class SqlHelper {
             for (int i = 0; i < select.getColumnList().size(); i++) {
                 Column column = select.getColumnList().get(i);
                 Column newColumn = SqlBeanUtil.copy(column);
-                if (column instanceof SqlFun) {
+                boolean isSqlFun = column instanceof SqlFun;
+                if (isSqlFun) {
                     newColumn.setName(SqlBeanUtil.getSqlFunction(select, (SqlFun) column));
                 }
                 // 列子查询预渲染的绑定参数：在该列（文本上）出现的位置并入，保持参数顺序
@@ -478,6 +501,10 @@ public class SqlHelper {
                 //存在表别名
                 if (StringUtil.isNotEmpty(newColumn.getTableAlias())) {
                     columnSql.append(SqlBeanUtil.getTableFieldFullName(select, newColumn));
+                } else if (isSqlFun) {
+                    // 函数表达式已按方言/配置完成渲染（内部列名、表别名、字面量大小写均已确定），
+                    // 不能再对整段表达式做 toUpperCase，否则会把表别名和字符串字面量一起改写。
+                    columnSql.append(newColumn.getName());
                 } else {
                     columnSql.append(newColumn.getName(SqlBeanUtil.isToUpperCase(select)));
                 }
@@ -506,6 +533,7 @@ public class SqlHelper {
      */
     private static String joinSql(Select select, SqlDialect dialect, StringBuilder deferredWhere, List<Object> deferredParams) {
         StringBuilder joinSql = new StringBuilder();
+        boolean primaryLogicalAdded = false;
         if (select != null && select.getJoin().size() != 0) {
             // 动态Schema（多租户）优先级最高，覆盖关联表 schema（与 setSchema 主表逻辑一致）
             String dynSchema = resolveDynamicSchema();
@@ -548,6 +576,15 @@ public class SqlHelper {
                     }
                     if (i < select.getJoin().size() - 1) {
                         joinSql.append(SqlConstant.SPACES);
+                    }
+                }
+                // RIGHT JOIN 时主表逻辑删除过滤放入 ON（WHERE 中已跳过），保证保留侧行不被误删
+                if (join.getJoinType() == JoinType.RIGHT_JOIN && !primaryLogicalAdded) {
+                    String primaryLogical = logicallyDeleteCondition(select);
+                    if (!primaryLogical.isEmpty()) {
+                        joinSql.append(SqlConstant.AND);
+                        joinSql.append(primaryLogical);
+                        primaryLogicalAdded = true;
                     }
                 }
                 // 关联表行级多租户隔离。放置位置取决于该关联表是否为「行保留侧」：
@@ -1092,6 +1129,7 @@ public class SqlHelper {
                 SqlDefaultValue sqlDefaultValue = field.getAnnotation(SqlDefaultValue.class);
                 SqlVersion sqlVersion = field.getAnnotation(SqlVersion.class);
                 SqlJSON sqlJSON = field.getAnnotation(SqlJSON.class);
+                JdbcType fieldJdbcType = SqlBeanUtil.getJdbcType(update.getSqlBeanMeta(), field);
                 // 只读审计字段（如 createTime / createBy）：UPDATE 的 SET 子句中跳过，防止业务层误改创建信息
                 if (sqlDefaultValue != null && sqlDefaultValue.readonly()) {
                     continue;
@@ -1123,14 +1161,14 @@ public class SqlHelper {
                 setSql.append(SqlConstant.EQUAL_TO);
                 if (update.isOptimisticLock() && sqlVersion != null) {
                     Object o = SqlBeanUtil.updateVersion(field.getType(), objectValue);
-                    setSql.append(SqlBeanUtil.getSqlValue(update, o));
+                    setSql.append(SqlBeanUtil.getSqlValue(update, o, fieldJdbcType));
                 } else if (sqlDefaultValue != null && (sqlDefaultValue.with() == FillWith.UPDATE_EVERYTIME || (objectValue == null && (sqlDefaultValue.with() == FillWith.UPDATE || sqlDefaultValue.with() == FillWith.TOGETHER)))) {
                     Object defaultValue = SqlHelper.setDefaultValue(bean.getClass(), bean, field);
                     // 不支持的类型 setDefaultValue 返回 null，回落到字段原值，避免把有效数据误写为 NULL
                     Object fillValue = (defaultValue == null) ? objectValue : defaultValue;
-                    setSql.append(SqlBeanUtil.getSqlValue(update, fillValue));
+                    setSql.append(SqlBeanUtil.getSqlValue(update, fillValue, fieldJdbcType));
                 } else {
-                    setSql.append(SqlBeanUtil.getSqlValue(update, objectValue));
+                    setSql.append(SqlBeanUtil.getSqlValue(update, objectValue, fieldJdbcType));
                 }
                 setSql.append(SqlConstant.COMMA);
             }
@@ -1330,7 +1368,11 @@ public class SqlHelper {
             // 注意：租户隔离过滤不受此影响，无论是否传入字符串 where 都始终生效。
             if (StringUtil.isBlank(conditionString)) {
                 conditionSql.append(versionCondition(common, bean));
-                conditionSql.append(logicallyDeleteCondition(common));
+                // RIGHT JOIN 时主表是可为 NULL 的非保留侧，逻辑删除过滤必须移至该 JOIN 的 ON 子句，
+                // 否则外层 WHERE 会把保留侧补 NULL 的行一起过滤掉，破坏 RIGHT JOIN 语义。
+                if (!(common instanceof Select && hasRightJoin((Select) common))) {
+                    conditionSql.append(logicallyDeleteCondition(common));
+                }
             }
             // 行级多租户隔离：实体声明 @SqlTenantId 且当前上下文有租户ID时，强制追加 tenant_id 过滤。
             // 与逻辑删除不同，租户过滤始终生效（无论是否显式传入 where），防止跨租户数据越权访问。
@@ -1469,6 +1511,21 @@ public class SqlHelper {
     }
 
     /**
+     * 查询是否包含 RIGHT JOIN（此时主表为非保留侧，主表逻辑删除条件需改放 ON 子句）。
+     */
+    private static boolean hasRightJoin(Select select) {
+        if (select == null || select.getJoin() == null) {
+            return false;
+        }
+        for (Join join : select.getJoin()) {
+            if (join.getJoinType() == JoinType.RIGHT_JOIN) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 逻辑删除处理（Select）
      *
      * @param common
@@ -1541,8 +1598,9 @@ public class SqlHelper {
         }
         SqlTable sqlTable = SqlBeanUtil.getSqlTable(clazz);
         String columnName = SqlBeanUtil.getTableFieldName(tenantField, sqlTable);
-        // BACKUP / COPY 的 FROM 没有别名，只能使用非限定列名
-        String qualifier = (common instanceof Backup || common instanceof Copy)
+        // UPDATE / DELETE 目标表不输出别名（仅 H2/Oracle 除外），BACKUP / COPY 的 FROM 没有别名，只能使用非限定列名
+        String qualifier = (common instanceof Backup || common instanceof Copy
+                || common instanceof Update || common instanceof Delete)
                 ? null : common.getTable().getAlias();
         StringBuilder tenantSql = new StringBuilder();
         tenantSql.append(SqlConstant.BEGIN_BRACKET);
@@ -1686,9 +1744,10 @@ public class SqlHelper {
                 StringBuilder sb = new StringBuilder();
                 sb.append(SqlBeanUtil.getActualValue(common, conditionInfo.getColumn()));
                 sb.append(operator);
-                // IN / NOT IN 常量已含 " ("，无需重复左括号；比较操作符需显式包裹括号
+                // IN / NOT IN 常量已含 " ("，无需重复左括号，但闭合括号仍需补上；比较操作符需显式包裹括号
                 if (subOp == SqlOperator.IN || subOp == SqlOperator.NOT_IN) {
                     sb.append(subSql);
+                    sb.append(SqlConstant.END_BRACKET);
                 } else {
                     sb.append(SqlConstant.BEGIN_BRACKET);
                     sb.append(subSql);

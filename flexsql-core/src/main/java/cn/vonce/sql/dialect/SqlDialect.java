@@ -192,6 +192,19 @@ public interface SqlDialect<T> {
     }
 
     /**
+     * 无 FROM 的 SELECT（{@code Select#noFrom()}）在该方言下必须补出的占位 FROM 表名
+     * <p>
+     * 标准 SQL 允许 {@code SELECT 1} 不带 FROM，但 Oracle（{@code FROM DUAL}）与
+     * DB2（{@code FROM SYSIBM.SYSDUMMY1}）要求 SELECT 必须带 FROM 子句。
+     * 返回 null 表示该方言允许省略 FROM（默认）。
+     *
+     * @return 占位表名，null 表示不补 FROM
+     */
+    default String getNoFromTableName() {
+        return null;
+    }
+
+    /**
      * 是否使用该方言的 RECURSIVE 关键字
      * <p>
      * MySQL / PostgreSQL / SQLite / H2 等需要在 WITH 之后显式写出 RECURSIVE；

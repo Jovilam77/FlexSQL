@@ -56,17 +56,17 @@ public class DB2Dialect extends AbstractDialect<JavaMapDB2Type> {
     @Override
     public String getTableListSql(SqlBeanMeta sqlBeanMeta, String schema, String tableName) {
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT name, remarks ");
-        sql.append("FROM sysibm.systables ");
-        sql.append("WHERE type = 'T' ");
-        sql.append("AND creator = ");
+        sql.append("SELECT t.tabname AS name, t.remarks AS remarks ");
+        sql.append("FROM syscat.tables t ");
+        sql.append("WHERE t.type = 'T' ");
+        sql.append("AND t.tabschema = ");
         if (StringUtil.isNotEmpty(schema)) {
             sql.append("'" + escapeLiteral(schema) + "'");
         } else {
-            sql.append("current user");
+            sql.append("current schema");
         }
         if (StringUtil.isNotEmpty(tableName)) {
-            sql.append(" AND name = '" + escapeLiteral(tableName) + "'");
+            sql.append(" AND t.tabname = '" + escapeLiteral(tableName) + "'");
         }
         return sql.toString();
     }
@@ -74,21 +74,26 @@ public class DB2Dialect extends AbstractDialect<JavaMapDB2Type> {
     @Override
     public String getColumnListSql(SqlBeanMeta sqlBeanMeta, String schema, String tableName) {
         StringBuilder sql = new StringBuilder();
-        sql.append("SELECT col.column_id AS cid, col.column_name AS name, col.data_type AS type, ");
-        sql.append("(CASE col.nullable WHEN 'N' THEN '1' ELSE '0' END) AS notnull, col.data_default AS dflt_value, ");
-        sql.append("(CASE uc1.constraint_type WHEN 'P' THEN '1' ELSE '0' END) AS pk, ");
-        sql.append("(CASE uc2.constraint_type WHEN 'R' THEN '1' ELSE '0' END) AS fk, ");
-        sql.append("(CASE WHEN col.data_type = 'FLOAT' OR col.data_type = 'DOUBLE' OR col.data_type = 'DECIMAL' OR col.data_type = 'NUMBER' THEN col.data_precision ELSE col.char_length END) AS length, ");
-        sql.append("col.data_scale AS scale, ");
-        sql.append("user_col_comments.comments AS remarks ");
-        sql.append("FROM user_tab_columns col ");
-        sql.append("LEFT JOIN user_cons_columns ucc ON ucc.table_name = col.table_name AND ucc.column_name = col.column_name AND ucc.position IS NOT NULL ");
-        sql.append("LEFT JOIN user_constraints uc1 ON uc1.constraint_name = ucc.constraint_name AND uc1.constraint_type = 'P' ");
-        sql.append("LEFT JOIN user_constraints uc2 ON uc2.constraint_name = ucc.constraint_name AND uc2.constraint_type = 'R' ");
-        sql.append("INNER JOIN user_col_comments ON user_col_comments.table_name = col.table_name AND user_col_comments.column_name = col.column_name ");
-        sql.append("WHERE col.table_name = '");
-        sql.append(escapeLiteral(tableName));
-        sql.append("'");
+        sql.append("SELECT c.colno AS cid, c.colname AS name, c.typename AS type, ");
+        sql.append("(CASE c.nulls WHEN 'N' THEN '1' ELSE '0' END) AS notnull, c.default AS dflt_value, ");
+        sql.append("(CASE WHEN c.keyseq > 0 THEN '1' ELSE '0' END) AS pk, ");
+        sql.append("(CASE WHEN EXISTS (SELECT 1 FROM syscat.keycoluse k ");
+        sql.append("JOIN syscat.tabconst t ON t.constname = k.constname AND t.tabschema = k.tabschema ");
+        sql.append("WHERE t.type = 'F' AND k.tabschema = c.tabschema AND k.tabname = c.tabname AND k.colname = c.colname) ");
+        sql.append("THEN '1' ELSE '0' END) AS fk, ");
+        sql.append("(CASE c.identity WHEN 'Y' THEN '1' ELSE '0' END) AS auto_incr, ");
+        sql.append("c.length AS length, c.scale AS scale, c.remarks AS remarks ");
+        sql.append("FROM syscat.columns c ");
+        sql.append("WHERE c.tabschema = ");
+        if (StringUtil.isNotEmpty(schema)) {
+            sql.append("'" + escapeLiteral(schema) + "'");
+        } else {
+            sql.append("current schema");
+        }
+        if (StringUtil.isNotEmpty(tableName)) {
+            sql.append(" AND c.tabname = '" + escapeLiteral(tableName) + "'");
+        }
+        sql.append(" ORDER BY c.colno");
         return sql.toString();
     }
 
@@ -257,6 +262,11 @@ public class DB2Dialect extends AbstractDialect<JavaMapDB2Type> {
     @Override
     public boolean useRecursiveKeyword() {
         return false;
+    }
+
+    @Override
+    public String getNoFromTableName() {
+        return "SYSIBM.SYSDUMMY1";
     }
 
     @Override

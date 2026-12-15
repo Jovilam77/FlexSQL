@@ -81,6 +81,18 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
      * 无事务时新开一条并在使用后关闭；多数据源 {@code @DbTransactional}（xid）场景下
      * {@code DynamicDataSource} 返回的是共享 {@code ConnectionProxy}，其 close() 在事务中为 no-op，语义不变。</p>
      */
+    /**
+     * 获取自增主键列名（用于方言按列名取回生成键，如 Oracle）
+     */
+    private String getAutoIncrIdColumnName() {
+        java.lang.reflect.Field idField = SqlBeanUtil.getIdField(clazz);
+        String columnName = SqlBeanUtil.getTableFieldName(idField, SqlBeanUtil.getSqlTable(clazz));
+        if (SqlBeanUtil.isToUpperCase(getSqlBeanMeta())) {
+            columnName = columnName.toUpperCase();
+        }
+        return columnName;
+    }
+
     private int insertWithGeneratedKeys(Collection<T> beans) {
         if (beans == null || beans.isEmpty()) {
             return 0;
@@ -88,13 +100,19 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
         List<Long> keys = new ArrayList<>();
         Connection conn = null;
         boolean autoIncrId = SqlBeanUtil.isAutoIncrId(clazz);
+        // Oracle 的 prepareStatement(sql, RETURN_GENERATED_KEYS) 在 ojdbc6 下返回的是 ROWID 而非自增列值，
+        // 必须显式指定主键列名才能取回 IDENTITY 列（实测 Oracle 21c + ojdbc6 11.2）
+        boolean oracleGeneratedKeyByColumn = autoIncrId && getSqlBeanMeta().getDbType() == DbType.Oracle;
+        String idColumnName = oracleGeneratedKeyByColumn ? getAutoIncrIdColumnName() : null;
         try {
             conn = TranUtils.getConnection(dataSource);
             for (T bean : beans) {
                 List<Object> bindParams = new ArrayList<>();
                 String sql = SqlBeanProvider.insertBeanSql(getSqlBeanMeta(), clazz, Collections.singletonList(bean), bindParams);
                 try (PreparedStatement ps = autoIncrId
-                        ? conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)
+                        ? (oracleGeneratedKeyByColumn
+                            ? conn.prepareStatement(sql, new String[]{idColumnName})
+                            : conn.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS))
                         : conn.prepareStatement(sql)) {
                     for (int i = 0; i < bindParams.size(); i++) {
                         ps.setObject(i + 1, bindParams.get(i));
@@ -530,7 +548,7 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int updateBy(T bean, String where, Object... args) {
-        return mybatisSqlBeanDao.updateByBeanId(getSqlBeanMeta(), clazz, bean, true, false, null);
+        return mybatisSqlBeanDao.updateBy(getSqlBeanMeta(), clazz, bean, true, false, null, where, args);
     }
 
     @DbSwitch(DbRole.MASTER)
@@ -668,7 +686,14 @@ public class MybatisSqlBeanServiceImpl<T, ID> extends BaseSqlBeanServiceImpl<T> 
     @DbSwitch(DbRole.MASTER)
     @Override
     public int insert(Insert<T> insert) {
-        return insertWithGeneratedKeys(insert.getBean());
+        if (insert == null) {
+            throw new SqlBeanException("insert参数不能为空");
+        }
+        List<T> beans = insert.getBean();
+        if (beans != null && !beans.isEmpty()) {
+            return insertWithGeneratedKeys(beans);
+        }
+        return mybatisSqlBeanDao.insert(getSqlBeanMeta(), clazz, insert);
     }
 
     @DbSwitch(DbRole.MASTER)
