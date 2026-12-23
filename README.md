@@ -37,7 +37,7 @@ FlexSQL 是一款革命性的 ORM（对象关系映射）插件，通过 Java �
 <dependency>
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-spring</artifactId>
-    <version>1.7.2</version>
+    <version>1.8.0-beta5</version>
 </dependency>
 ```
 
@@ -46,14 +46,14 @@ FlexSQL 是一款革命性的 ORM（对象关系映射）插件，通过 Java �
 <dependency>
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-solon</artifactId>
-    <version>1.7.2</version>
+    <version>1.8.0-beta5</version>
 </dependency>
 ```
 
 **Android 项目：**
 ```groovy
-implementation 'cn.vonce:flexsql-android:1.7.2'
-annotationProcessor 'cn.vonce:flexsql-android:1.7.2'
+implementation 'cn.vonce:flexsql-android:1.8.0-beta5'
+annotationProcessor 'cn.vonce:flexsql-android:1.8.0-beta5'
 ```
 
 ##### 2. 标注实体类
