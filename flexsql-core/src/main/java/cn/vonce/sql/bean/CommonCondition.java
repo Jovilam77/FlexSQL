@@ -65,6 +65,12 @@ public class CommonCondition<T> extends Common {
      * 不会与你的字符串条件做「AND 合并」。若只想在保留自动过滤的同时追加额外条件，
      * 请改用 {@link #where()} 构建器而非原生字符串。</p>
      *
+     * <p><b>安全提示：</b>该方式传入的 SQL 片段属于原生表达式（escape hatch），框架只对 {@code ?}
+     * 占位符对应的参数做安全处理（绑定模式下走 JDBC 绑定参数，字面量模式下按方言转义），
+     * <b>不会也不能校验 SQL 片段本身</b>。严禁将外部输入直接拼接进 {@code where} 字符串；
+     * 含 {@code ${}} 的模板仅适用于可信模板，不可用于外部输入。普通条件请优先使用
+     * {@link #where()} 类型安全的条件构造器。</p>
+     *
      * @param where 原生 SQL 条件片段（不含外层 {@code WHERE} 关键字），可含 {@code ?} 占位符或 {@code ${}} 变量
      * @param args  占位符对应的参数；或当片段含 {@code ${}} 且传入 bean 时作为模板变量源
      */

@@ -70,7 +70,7 @@ public class DialectFixRegressionTest {
     public void noFrom_placeholderTable_forOracleAndDb2() {
         Select select = new Select();
         select.setSqlBeanMeta(meta(DbType.Oracle));
-        select.column("1 AS n");
+        select.columnRaw("1 AS n");
         select.noFrom();
         List<Object> params = new ArrayList<>();
         String oracleSql = SqlBeanProvider.selectSql(meta(DbType.Oracle), AcceptanceUser.class, null, select, params);
@@ -80,7 +80,7 @@ public class DialectFixRegressionTest {
 
         Select db2Select = new Select();
         db2Select.setSqlBeanMeta(meta(DbType.DB2));
-        db2Select.column("1 AS n");
+        db2Select.columnRaw("1 AS n");
         db2Select.noFrom();
         List<Object> db2Params = new ArrayList<>();
         String db2Sql = SqlBeanProvider.selectSql(meta(DbType.DB2), AcceptanceUser.class, null, db2Select, db2Params);
@@ -92,7 +92,7 @@ public class DialectFixRegressionTest {
         // 其他方言保持省略 FROM
         Select mysqlSelect = new Select();
         mysqlSelect.setSqlBeanMeta(meta(DbType.MySQL));
-        mysqlSelect.column("1 AS n");
+        mysqlSelect.columnRaw("1 AS n");
         mysqlSelect.noFrom();
         String mysqlSql = SqlBeanProvider.selectSql(meta(DbType.MySQL), AcceptanceUser.class, null, mysqlSelect, new ArrayList<>());
         assertNotNull(mysqlSql);

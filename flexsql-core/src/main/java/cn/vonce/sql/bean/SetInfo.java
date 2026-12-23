@@ -1,5 +1,7 @@
 package cn.vonce.sql.bean;
 
+import cn.vonce.sql.uitls.SqlBeanUtil;
+
 import java.io.Serializable;
 
 /**
@@ -24,7 +26,7 @@ public class SetInfo extends Column implements Serializable {
     }
 
     public SetInfo(String tableAlias, String columnName, Object value) {
-        super(tableAlias, columnName, "");
+        super(validateTableAlias(tableAlias), validateColumnName(columnName), "");
         this.operator = Operator.EQUAL;
         this.value = value;
     }
@@ -34,9 +36,21 @@ public class SetInfo extends Column implements Serializable {
     }
 
     public SetInfo(Operator operator, String tableAlias, String columnName, Object value1, Object value2) {
-        super(tableAlias, columnName, "");
+        super(validateTableAlias(tableAlias), validateColumnName(columnName), "");
         this.operator = operator;
         this.value = new Object[]{value1, value2};
+    }
+
+    private static String validateTableAlias(String tableAlias) {
+        if (tableAlias != null && !tableAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(tableAlias, "表别名");
+        }
+        return tableAlias;
+    }
+
+    private static String validateColumnName(String columnName) {
+        SqlBeanUtil.checkSqlColumnReference(columnName, "SET 列名");
+        return columnName;
     }
 
     private Operator operator;

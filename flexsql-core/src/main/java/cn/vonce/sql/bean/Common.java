@@ -136,6 +136,7 @@ public class Common implements Serializable {
      * @param name
      */
     public void setTable(String name) {
+        SqlBeanUtil.checkSqlIdentifier(name, "表名");
         this.table.setName(name);
         this.table.setAlias(name);
     }
@@ -147,6 +148,10 @@ public class Common implements Serializable {
      * @param aliasName
      */
     public void setTable(String name, String aliasName) {
+        SqlBeanUtil.checkSqlIdentifier(name, "表名");
+        if (aliasName != null && !aliasName.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(aliasName, "表别名");
+        }
         this.table.setName(name);
         this.table.setAlias(aliasName);
     }
@@ -158,6 +163,13 @@ public class Common implements Serializable {
      * @param aliasName
      */
     public void setTable(String schema, String name, String aliasName) {
+        if (schema != null && !schema.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(schema, "Schema 名");
+        }
+        SqlBeanUtil.checkSqlIdentifier(name, "表名");
+        if (aliasName != null && !aliasName.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(aliasName, "表别名");
+        }
         this.table.setSchema(schema);
         this.table.setName(name);
         this.table.setAlias(aliasName);
@@ -169,6 +181,17 @@ public class Common implements Serializable {
      * @param table
      */
     public void setTable(Table table) {
+        if (table != null) {
+            if (table.getSchema() != null && !table.getSchema().isEmpty()) {
+                SqlBeanUtil.checkSqlIdentifier(table.getSchema(), "Schema 名");
+            }
+            if (table.getName() != null && !table.getName().isEmpty()) {
+                SqlBeanUtil.checkSqlIdentifier(table.getName(), "表名");
+            }
+            if (table.getAlias() != null && !table.getAlias().isEmpty()) {
+                SqlBeanUtil.checkSqlIdentifier(table.getAlias(), "表别名");
+            }
+        }
         this.table = table;
     }
 

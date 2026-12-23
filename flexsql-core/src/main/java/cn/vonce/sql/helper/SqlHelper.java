@@ -511,9 +511,7 @@ public class SqlHelper {
                 if (existAlias) {
                     columnSql.append(SqlConstant.END_BRACKET);
                     columnSql.append(SqlConstant.AS);
-                    columnSql.append(escape);
-                    columnSql.append(newColumn.getAlias());
-                    columnSql.append(escape);
+                    columnSql.append(SqlBeanUtil.quoteIdentifier(newColumn.getAlias(), escape));
                 }
                 columnSql.append(SqlConstant.COMMA);
             }
@@ -557,6 +555,16 @@ public class SqlHelper {
                 String schema = dynSchema != null ? dynSchema : join.getSchema();
                 String tableName = join.getTableName();
                 String tableAlias = join.getTableAlias();
+                // 标识符位置无法使用绑定参数，动态 join 表名/别名/schema 必须校验
+                if (StringUtil.isNotEmpty(schema)) {
+                    SqlBeanUtil.checkSqlIdentifier(schema, "关联表 Schema 名");
+                }
+                if (StringUtil.isNotEmpty(tableName)) {
+                    SqlBeanUtil.checkSqlIdentifier(tableName, "关联表名");
+                }
+                if (StringUtil.isNotEmpty(tableAlias)) {
+                    SqlBeanUtil.checkSqlIdentifier(tableAlias, "关联表别名");
+                }
                 joinSql.append(SqlBeanUtil.fromFullName(schema, tableName, tableAlias, select));
                 // 表级锁提示同样紧贴每个 join 表名之后注入
                 dialect.appendTableHint(joinSql, select);
@@ -962,7 +970,7 @@ public class SqlHelper {
         boolean toUpper = SqlBeanUtil.isToUpperCase(upsert);
         // 1) 显式字面量赋值（用户显式声明的目标列，不做过滤）
         for (SetInfo setInfo : upsert.getUpdateSetList()) {
-            String col = escape + setInfo.getName(toUpper) + escape;
+            String col = SqlBeanUtil.quoteIdentifier(setInfo.getName(toUpper), escape);
             Object val = SqlBeanUtil.getActualValue(upsert, setInfo.getValue());
             assigns.add(targetPrefix + col + SqlConstant.EQUAL_TO + val);
         }
@@ -971,7 +979,7 @@ public class SqlHelper {
         if (upsert.isUpdateAll()) {
             List<String> conflictEscaped = new ArrayList<>();
             for (Column c : upsert.getConflictColumns()) {
-                conflictEscaped.add(escape + c.getName(toUpper) + escape);
+                conflictEscaped.add(SqlBeanUtil.quoteIdentifier(c.getName(toUpper), escape));
             }
             for (String f : fieldNames) {
                 if (!conflictEscaped.contains(f)) {
@@ -980,7 +988,7 @@ public class SqlHelper {
             }
         }
         for (Column c : upsert.getReferenceColumns()) {
-            refCols.add(escape + c.getName(toUpper) + escape);
+            refCols.add(SqlBeanUtil.quoteIdentifier(c.getName(toUpper), escape));
         }
         // 3) 过滤只读审计字段与租户字段（口径与常规 UPDATE 的 SET 子句一致，见 setSql）。
         //    否则 setAll() 会生成 create_by = SRC.create_by / create_time = SRC.create_time，
@@ -1025,7 +1033,7 @@ public class SqlHelper {
             }
             Column column = SqlBeanUtil.getTableColumn(field, table, sqlTable);
             if (column != null) {
-                skipped.add(escape + column.getName(toUpper) + escape);
+                skipped.add(SqlBeanUtil.quoteIdentifier(column.getName(toUpper), escape));
             }
         }
         return skipped;
@@ -1150,14 +1158,10 @@ public class SqlHelper {
                     continue;
                 }
                 if (StringUtil.isNotBlank(sqlTable.alias())) {
-                    setSql.append(escape);
-                    setSql.append(sqlTable.alias());
-                    setSql.append(escape);
+                    setSql.append(SqlBeanUtil.quoteIdentifier(sqlTable.alias(), escape));
                     setSql.append(SqlConstant.POINT);
                 }
-                setSql.append(escape);
-                setSql.append(column.getName(isToUpperCase));
-                setSql.append(escape);
+                setSql.append(SqlBeanUtil.quoteIdentifier(column.getName(isToUpperCase), escape));
                 setSql.append(SqlConstant.EQUAL_TO);
                 if (update.isOptimisticLock() && sqlVersion != null) {
                     Object o = SqlBeanUtil.updateVersion(field.getType(), objectValue);
@@ -1178,14 +1182,10 @@ public class SqlHelper {
             if (setInfoList != null && !setInfoList.isEmpty()) {
                 for (SetInfo setInfo : setInfoList) {
                     if (StringUtil.isNotBlank(setInfo.getTableAlias())) {
-                        setSql.append(escape);
-                        setSql.append(setInfo.getTableAlias());
-                        setSql.append(escape);
+                        setSql.append(SqlBeanUtil.quoteIdentifier(setInfo.getTableAlias(), escape));
                         setSql.append(SqlConstant.POINT);
                     }
-                    setSql.append(escape);
-                    setSql.append(setInfo.getName(isToUpperCase));
-                    setSql.append(escape);
+                    setSql.append(SqlBeanUtil.quoteIdentifier(setInfo.getName(isToUpperCase), escape));
                     setSql.append(SqlConstant.EQUAL_TO);
                     if (setInfo.getValue() != null && setInfo.getValue().getClass().isArray()) {
                         Object[] values = (Object[]) setInfo.getValue();
@@ -1312,21 +1312,36 @@ public class SqlHelper {
         if (length != 0) {
             groupByAndOrderBySql.append(type);
             for (int i = 0; i < length; i++) {
-                Column column = SqlConstant.ORDER_BY.equals(type) ? select.getOrderBy().get(i).getColumn() : select.getGroupBy().get(i).getColumn();
-                if (StringUtil.isNotEmpty(column.getTableAlias())) {
-                    groupByAndOrderBySql.append(escape);
-                    groupByAndOrderBySql.append(column.getTableAlias());
-                    groupByAndOrderBySql.append(escape);
+                Order order = SqlConstant.ORDER_BY.equals(type) ? select.getOrderBy().get(i) : null;
+                Column column = order != null ? order.getColumn() : select.getGroupBy().get(i).getColumn();
+                // 原生片段（orderByRaw / groupByRaw）：原样拼入，不加别名/引号、不做大小写转换
+                boolean raw = (order != null && order.isRaw()) || !column.isNameEscape();
+                if (raw) {
+                    groupByAndOrderBySql.append(column.getName());
+                    if (order != null && order.getSqlSort() != null) {
+                        groupByAndOrderBySql.append(SqlConstant.SPACES);
+                        groupByAndOrderBySql.append(order.getSqlSort().name());
+                        groupByAndOrderBySql.append(SqlConstant.SPACES);
+                    }
+                    groupByAndOrderBySql.append(SqlConstant.COMMA);
+                    continue;
+                }
+                boolean hasTableAlias = StringUtil.isNotEmpty(column.getTableAlias());
+                if (hasTableAlias) {
+                    SqlBeanUtil.checkSqlIdentifier(column.getTableAlias(), "排序/分组表别名");
+                    groupByAndOrderBySql.append(SqlBeanUtil.quoteIdentifier(column.getTableAlias(), escape));
                     groupByAndOrderBySql.append(SqlConstant.POINT);
-                    groupByAndOrderBySql.append(escape);
                 }
                 if (column instanceof SqlFun) {
                     groupByAndOrderBySql.append(SqlBeanUtil.getSqlFunction(select, (SqlFun) column));
+                } else if (hasTableAlias) {
+                    groupByAndOrderBySql.append(SqlBeanUtil.quoteIdentifier(column.getName(isToUpperCase), escape));
                 } else {
-                    groupByAndOrderBySql.append(column.getName(isToUpperCase));
-                }
-                if (StringUtil.isNotEmpty(column.getTableAlias())) {
-                    groupByAndOrderBySql.append(escape);
+                    String columnName = column.getName(isToUpperCase);
+                    // 兜底校验：覆盖直接构造 Order/Group 对象绕过 Select 入口校验的情况
+                    SqlBeanUtil.checkSqlColumnReference(columnName,
+                            SqlConstant.ORDER_BY.equals(type) ? "ORDER BY 列名" : "GROUP BY 列名");
+                    groupByAndOrderBySql.append(columnName);
                 }
                 if (SqlConstant.ORDER_BY.equals(type)) {
                     groupByAndOrderBySql.append(SqlConstant.SPACES);

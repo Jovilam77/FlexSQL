@@ -184,6 +184,11 @@ select.innerJoin(UserAddress.class)
 | :--- | :--- | :--- |
 | `orderBy(column)` | 升序 | `select.orderBy(User$.createTime)` |
 | `orderByDesc(column)` | 降序 | `select.orderByDesc(User$.createTime)` |
+| `orderByRaw(sql)` | 原生排序表达式（无外部输入时才可用） | `select.orderByRaw("FIELD(status, 1, 2) DESC")` |
+| `columnRaw(sql)` | 原生查询列表达式 | `select.columnRaw("1 AS n")` |
+| `groupByRaw(sql)` | 原生分组的表达式 | `select.groupByRaw("DATE(create_time)")` |
+
+> **安全提示**：`orderBy(String)` / `groupBy(String)` / `column(String)` / 表名等字符串入口会按合法 SQL 标识符校验（支持中文、`别名.列名`），含空格、引号、分号等字符会抛出 `SqlBeanException`。确需函数/表达式时请使用上面的 `xxxRaw` 方法或直接传 `Column` 对象，并确保表达式不含外部输入（无法使用绑定参数保护）。
 
 ### 6. 分页
 

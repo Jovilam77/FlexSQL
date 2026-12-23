@@ -84,9 +84,15 @@ public class SqlBeanUtil {
     }
 
     /**
-     * 安全 SQL 标识符正则：只允许字母、数字、下划线、$ 和 #，且以非数字开头。
+     * 安全 SQL 标识符正则：字母（含中文等 Unicode 字母）、数字、下划线、$ 和 #，且以非数字开头。
      */
-    private static final Pattern SQL_IDENTIFIER = Pattern.compile("[a-zA-Z_$#][a-zA-Z0-9_$#]*");
+    private static final Pattern SQL_IDENTIFIER = Pattern.compile("[\\p{L}_$#][\\p{L}\\p{N}_$#]*");
+
+    /**
+     * 安全列引用正则：标识符，或 {@code 表别名.标识符}（如 {@code u.user_name}）。
+     * 绑定参数只能保护「值位置」，ORDER BY / GROUP BY / 条件字段名等标识符位置必须靠白名单式校验。
+     */
+    private static final Pattern SQL_COLUMN_REFERENCE = Pattern.compile("[\\p{L}_$#][\\p{L}\\p{N}_$#]*(\\.[\\p{L}_$#][\\p{L}\\p{N}_$#]*)?");
 
     /**
      * 校验是否为安全的 SQL 标识符（表名 / schema 名），防止 SQL 注入。
@@ -96,6 +102,67 @@ public class SqlBeanUtil {
      */
     public static boolean isValidSqlIdentifier(String name) {
         return name != null && SQL_IDENTIFIER.matcher(name).matches();
+    }
+
+    /**
+     * 校验是否为安全的列引用（列名或 别名.列名），用于 ORDER BY / GROUP BY / 条件字段等标识符位置。
+     *
+     * @param name 待校验的列引用
+     * @return 合法返回 true
+     */
+    public static boolean isValidSqlColumnReference(String name) {
+        return name != null && SQL_COLUMN_REFERENCE.matcher(name).matches();
+    }
+
+    /**
+     * 校验 SQL 标识符（表名 / 列名 / schema / 别名），不合法直接抛出异常。
+     * 绑定参数无法覆盖标识符位置，动态来源（尤其是外部传入的排序字段、表名）必须先过此校验。
+     *
+     * @param name     待校验名称
+     * @param position 位置说明（用于异常信息，如 "表名"、"ORDER BY 列名"）
+     */
+    public static void checkSqlIdentifier(String name, String position) {
+        if (!isValidSqlIdentifier(name)) {
+            throw new SqlBeanException("非法的" + position + "（仅允许字母、数字、下划线、$、#，且不能以数字开头）：" + name);
+        }
+    }
+
+    /**
+     * 校验 SQL 列引用（列名或 别名.列名），不合法直接抛出异常。
+     *
+     * @param name     待校验的列引用
+     * @param position 位置说明（如 "ORDER BY 列名"）
+     */
+    public static void checkSqlColumnReference(String name, String position) {
+        if (!isValidSqlColumnReference(name)) {
+            throw new SqlBeanException("非法的" + position + "（仅允许字母、数字、下划线、$、#，或 别名.列名）：" + name);
+        }
+    }
+
+    /**
+     * 对标识符内部的转义符做加倍处理（标准 SQL 的 {@code "} 与 MySQL 的 {@code `}），
+     * 防止标识符内容把包裹引号提前闭合。
+     *
+     * @param name   标识符名称
+     * @param escape 当前方言的标识符转义符
+     * @return 内部转义符已加倍的名称
+     */
+    public static String escapeIdentifier(String name, String escape) {
+        if (name == null || escape == null || escape.isEmpty()) {
+            return name;
+        }
+        return name.replace(escape, escape + escape);
+    }
+
+    /**
+     * 用当前方言的转义符包裹标识符，并把标识符内部的转义符加倍。
+     *
+     * @param name   标识符名称
+     * @param escape 当前方言的标识符转义符
+     * @return 形如 {@code "name"} / {@code `name`} 的转义标识符
+     */
+    public static String quoteIdentifier(String name, String escape) {
+        return escape + escapeIdentifier(name, escape) + escape;
     }
 
     /**
@@ -215,7 +282,12 @@ public class SqlBeanUtil {
     public static String getTableName(Common common, String schema, String tableName) {
         String escape = getEscape(common);
         if (StringUtil.isNotEmpty(schema)) {
-            tableName = escape + schema + escape + SqlConstant.POINT + escape + tableName + escape;
+            checkSqlIdentifier(schema, "Schema 名");
+            checkSqlIdentifier(tableName, "表名");
+            tableName = quoteIdentifier(schema, escape) + SqlConstant.POINT + quoteIdentifier(tableName, escape);
+        } else if (StringUtil.isNotEmpty(tableName)) {
+            // 表名位置无法使用绑定参数，渲染前兜底校验（覆盖直接修改 Table Bean 的绕过路径）
+            checkSqlIdentifier(tableName, "表名");
         }
         return tableName;
     }
@@ -245,7 +317,7 @@ public class SqlBeanUtil {
             name = name.toUpperCase();
         }
         String escape = SqlBeanUtil.getEscape(common);
-        return escape + name + escape;
+        return quoteIdentifier(name, escape);
     }
 
     /**
@@ -298,14 +370,10 @@ public class SqlBeanUtil {
         String escape = getEscape(common);
         StringBuilder fullName = new StringBuilder();
         if (StringUtil.isNotEmpty(tableAlias)) {
-            fullName.append(escape);
-            fullName.append(tableAlias);
-            fullName.append(escape);
+            fullName.append(quoteIdentifier(tableAlias, escape));
             fullName.append(SqlConstant.POINT);
         }
-        fullName.append(escape);
-        fullName.append(SqlBeanUtil.isToUpperCase(common) ? tableFieldName.toUpperCase() : tableFieldName);
-        fullName.append(escape);
+        fullName.append(quoteIdentifier(SqlBeanUtil.isToUpperCase(common) ? tableFieldName.toUpperCase() : tableFieldName, escape));
         return fullName.toString();
     }
 
@@ -326,14 +394,12 @@ public class SqlBeanUtil {
         String escape = getEscape(common);
         StringBuilder fullName = new StringBuilder();
         if (StringUtil.isNotEmpty(column.getTableAlias())) {
-            fullName.append(escape);
-            fullName.append(column.getTableAlias());
-            fullName.append(escape);
+            fullName.append(quoteIdentifier(column.getTableAlias(), escape));
             fullName.append(SqlConstant.POINT);
         }
-        fullName.append(column.isNameEscape() ? escape : "");
-        fullName.append(column.getName(SqlBeanUtil.isToUpperCase(common)));
-        fullName.append(column.isNameEscape() ? escape : "");
+        String name = column.getName(SqlBeanUtil.isToUpperCase(common));
+        // nameEscape=false 表示调用方明确传入的是原生 SQL 表达式（如函数/子查询），不做标识符引号包裹
+        fullName.append(column.isNameEscape() ? quoteIdentifier(name, escape) : name);
         return fullName.toString();
     }
 
@@ -361,6 +427,15 @@ public class SqlBeanUtil {
      */
     public static String fromFullName(String schema, String tableName, String tableAlias, Common common) {
         String escape = SqlBeanUtil.getEscape(common);
+        if (StringUtil.isNotEmpty(schema)) {
+            checkSqlIdentifier(schema, "Schema 名");
+        }
+        if (StringUtil.isNotEmpty(tableName)) {
+            checkSqlIdentifier(tableName, "表名");
+        }
+        if (StringUtil.isNotEmpty(tableAlias)) {
+            checkSqlIdentifier(tableAlias, "表别名");
+        }
         StringBuilder fromSql = new StringBuilder();
         if (SqlBeanUtil.isToUpperCase(common)) {
             tableName = tableName.toUpperCase();
@@ -375,9 +450,7 @@ public class SqlBeanUtil {
         }
         fromSql.append(tableName);
         fromSql.append(SqlConstant.SPACES);
-        fromSql.append(escape);
-        fromSql.append(tableAlias);
-        fromSql.append(escape);
+        fromSql.append(quoteIdentifier(tableAlias, escape));
         return fromSql.toString();
     }
 
@@ -1046,9 +1119,7 @@ public class SqlBeanUtil {
         if (column != null) {
             String escape = getEscape(common);
             if (StringUtil.isNotEmpty(column.getTableAlias())) {
-                value.append(escape);
-                value.append(column.getTableAlias());
-                value.append(escape);
+                value.append(quoteIdentifier(column.getTableAlias(), escape));
                 value.append(SqlConstant.POINT);
             }
             value.append(column.getName());
