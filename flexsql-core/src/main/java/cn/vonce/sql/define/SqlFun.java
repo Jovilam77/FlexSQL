@@ -8,6 +8,7 @@ import cn.vonce.sql.enumerate.DbType;
 import cn.vonce.sql.enumerate.SqlSort;
 import cn.vonce.sql.enumerate.TimeUnit;
 import cn.vonce.sql.uitls.LambdaUtil;
+import cn.vonce.sql.uitls.SqlBeanUtil;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -169,6 +170,7 @@ public class SqlFun extends Column {
     public SqlFun partitionBy(String... columNames) {
         if (columNames != null) {
             for (String name : columNames) {
+                SqlBeanUtil.checkSqlColumnReference(name, "窗口 PARTITION BY 列名");
                 this.partitionByList.add(new Column(name));
             }
             this.windowMode = true;
@@ -245,6 +247,7 @@ public class SqlFun extends Column {
      * @return this
      */
     public SqlFun orderByAsc(String columName) {
+        SqlBeanUtil.checkSqlColumnReference(columName, "窗口 ORDER BY 列名");
         this.orderByList.add(new Order(columName, SqlSort.ASC));
         this.windowMode = true;
         return this;
@@ -257,6 +260,7 @@ public class SqlFun extends Column {
      * @return this
      */
     public SqlFun orderByDesc(String columName) {
+        SqlBeanUtil.checkSqlColumnReference(columName, "窗口 ORDER BY 列名");
         this.orderByList.add(new Order(columName, SqlSort.DESC));
         this.windowMode = true;
         return this;

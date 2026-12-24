@@ -200,6 +200,7 @@ public class Select extends CommonCondition<Select> implements Serializable {
     public Select column(String[] columNames) {
         if (columNames != null && columNames.length > 0) {
             for (String columName : columNames) {
+                SqlBeanUtil.checkSqlColumnReference(columName, "查询列名");
                 this.columnList.add(new Column(columName));
             }
         }
@@ -291,7 +292,11 @@ public class Select extends CommonCondition<Select> implements Serializable {
         // 渲染到该列时再并入主查询参数列表（保证 ? 顺序与 SQL 文本一致）
         List<Object> subParams = new ArrayList<>(select.getBindParams());
         select.clearBindParams();
-        column(subSql, columnAlias);
+        if (columnAlias != null && !columnAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(columnAlias, "列别名");
+        }
+        // 子查询 SQL 作为表达式直接作为列，不走字符串列名的标识符校验
+        columnList.add(new Column("", subSql, columnAlias));
         if (!subParams.isEmpty()) {
             if (columnBindParams == null) {
                 columnBindParams = new java.util.HashMap<>();
@@ -324,6 +329,9 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public Select column(Column column, String columnAlias) {
+        if (columnAlias != null && !columnAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(columnAlias, "列别名");
+        }
         Column newColumn;
         if (column instanceof SqlFun) {
             newColumn = SqlBeanUtil.copy(column);
@@ -343,6 +351,9 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public <T, R> Select column(ColumnFun<T, R> columnFun, String columnAlias) {
+        if (columnAlias != null && !columnAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(columnAlias, "列别名");
+        }
         Column column = LambdaUtil.getColumn(columnFun);
         column.setAlias(columnAlias);
         columnList.add(column);
@@ -358,7 +369,43 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public Select column(String tableAlias, String columName, String columnAlias) {
+        if (tableAlias != null && !tableAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(tableAlias, "表别名");
+        }
+        SqlBeanUtil.checkSqlColumnReference(columName, "查询列名");
+        if (columnAlias != null && !columnAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(columnAlias, "列别名");
+        }
         columnList.add(new Column(tableAlias, columName, columnAlias));
+        return this;
+    }
+
+    /**
+     * 添加原生 SQL 表达式列（如 {@code 1 AS n}、{@code n + 1}、子查询等）。
+     * <p>表达式位置无法使用绑定参数，传参时严禁拼接外部输入；普通列名请使用
+     * {@link #column(String)} / {@link #column(ColumnFun)}。</p>
+     *
+     * @param sqlExpression 原生 SQL 列表达式
+     * @return this
+     */
+    public Select columnRaw(String sqlExpression) {
+        columnList.add(new Column("", sqlExpression, ""));
+        return this;
+    }
+
+    /**
+     * 添加原生 SQL 表达式列并指定别名。
+     *
+     * @param sqlExpression 原生 SQL 列表达式
+     * @param columnAlias   列别名（合法标识符）
+     * @return this
+     * @see #columnRaw(String)
+     */
+    public Select columnRaw(String sqlExpression, String columnAlias) {
+        if (columnAlias != null && !columnAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(columnAlias, "列别名");
+        }
+        columnList.add(new Column("", sqlExpression, columnAlias));
         return this;
     }
 
@@ -583,7 +630,24 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public Select groupBy(String tableAlias, String columName) {
+        if (tableAlias != null && !tableAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(tableAlias, "表别名");
+        }
+        SqlBeanUtil.checkSqlColumnReference(columName, "GROUP BY 列名");
         groupByList.add(new Group(tableAlias, columName));
+        return this;
+    }
+
+    /**
+     * 添加原生 GROUP BY 表达式（如函数/拼接表达式）。
+     * <p>标识符位置无法使用绑定参数，传参时严禁拼接外部输入；普通列名请优先使用
+     * {@link #groupBy(String)} / {@link #groupBy(ColumnFun)}。</p>
+     *
+     * @param sqlExpression 原生 SQL 分组片段
+     * @return this
+     */
+    public Select groupByRaw(String sqlExpression) {
+        groupByList.add(new Group(new Column("", sqlExpression, "", false)));
         return this;
     }
 
@@ -673,7 +737,37 @@ public class Select extends CommonCondition<Select> implements Serializable {
      * @return
      */
     public Select orderBy(String tableAlias, String columName, SqlSort sqlSort) {
+        if (tableAlias != null && !tableAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(tableAlias, "表别名");
+        }
+        SqlBeanUtil.checkSqlColumnReference(columName, "ORDER BY 列名");
         orderByList.add(new Order(tableAlias, columName, sqlSort));
+        return this;
+    }
+
+    /**
+     * 添加原生 ORDER BY 排序片段（如函数表达式 / CASE WHEN）。
+     * <p>标识符位置无法使用绑定参数，传参时严禁拼接外部输入；普通列名请优先使用
+     * {@link #orderBy(String, SqlSort)} / {@link #orderBy(ColumnFun, SqlSort)}。</p>
+     *
+     * @param sql 原生 SQL 排序片段（方向也包含在片段中，如 {@code FIELD(status, 1, 2) DESC}）
+     * @return this
+     */
+    public Select orderByRaw(String sql) {
+        orderByList.add(new Order(sql, null, true));
+        return this;
+    }
+
+    /**
+     * 添加原生 ORDER BY 排序片段，并追加排序方向。
+     *
+     * @param sql     原生 SQL 排序表达式
+     * @param sqlSort 排序方向
+     * @return this
+     * @see #orderByRaw(String)
+     */
+    public Select orderByRaw(String sql, SqlSort sqlSort) {
+        orderByList.add(new Order(sql, sqlSort, true));
         return this;
     }
 

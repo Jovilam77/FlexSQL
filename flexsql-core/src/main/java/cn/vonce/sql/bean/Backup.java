@@ -1,5 +1,7 @@
 package cn.vonce.sql.bean;
 
+import cn.vonce.sql.uitls.SqlBeanUtil;
+
 /**
  * 备份表和数据（根据条件备份表和数据到一张指定名称的新表）
  *
@@ -24,6 +26,9 @@ public class Backup extends CommonCondition<Backup> {
     }
 
     public void setTargetSchema(String targetSchema) {
+        if (targetSchema != null && !targetSchema.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(targetSchema, "目标表 Schema 名");
+        }
         this.targetSchema = targetSchema;
     }
 
@@ -32,6 +37,9 @@ public class Backup extends CommonCondition<Backup> {
     }
 
     public void setTargetTableName(String targetTableName) {
+        if (targetTableName != null && !targetTableName.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(targetTableName, "目标表表名");
+        }
         this.targetTableName = targetTableName;
     }
 

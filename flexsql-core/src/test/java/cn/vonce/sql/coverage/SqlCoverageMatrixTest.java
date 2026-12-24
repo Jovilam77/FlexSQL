@@ -366,11 +366,11 @@ public class SqlCoverageMatrixTest {
         // 递归 CTE：anchor noFrom UNION ALL recursive
         Select anchor = new Select();
         anchor.setSqlBeanMeta(meta());
-        anchor.column("1 AS n");
+        anchor.columnRaw("1 AS n");
         anchor.noFrom();
         Select recursive = new Select();
         recursive.setSqlBeanMeta(meta());
-        recursive.column("n + 1");
+        recursive.columnRaw("n + 1");
         recursive.setTable("counter");
         recursive.where().lt("n", 5);
         Select counter = anchor.unionAll(recursive);

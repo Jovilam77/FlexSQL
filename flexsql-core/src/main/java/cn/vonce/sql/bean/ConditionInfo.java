@@ -2,6 +2,7 @@ package cn.vonce.sql.bean;
 
 import cn.vonce.sql.enumerate.SqlLogic;
 import cn.vonce.sql.enumerate.SqlOperator;
+import cn.vonce.sql.uitls.SqlBeanUtil;
 
 import java.io.Serializable;
 
@@ -25,6 +26,10 @@ public class ConditionInfo implements Serializable {
     }
 
     public ConditionInfo(SqlLogic sqlLogic, String tableAlias, String columnName, Object value, SqlOperator sqlOperator) {
+        if (tableAlias != null && !tableAlias.isEmpty()) {
+            SqlBeanUtil.checkSqlIdentifier(tableAlias, "表别名");
+        }
+        SqlBeanUtil.checkSqlColumnReference(columnName, "条件列名");
         this.sqlLogic = sqlLogic;
         this.column = new Column(tableAlias, columnName, null);
         this.value = value;

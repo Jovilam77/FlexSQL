@@ -37,7 +37,7 @@ FlexSQL 是一款革命性的 ORM（对象关系映射）插件，通过 Java �
 <dependency>
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-spring</artifactId>
-    <version>1.7.2</version>
+    <version>1.8.0-beta5</version>
 </dependency>
 ```
 
@@ -46,14 +46,14 @@ FlexSQL 是一款革命性的 ORM（对象关系映射）插件，通过 Java �
 <dependency>
     <groupId>cn.vonce</groupId>
     <artifactId>flexsql-solon</artifactId>
-    <version>1.7.2</version>
+    <version>1.8.0-beta5</version>
 </dependency>
 ```
 
 **Android 项目：**
 ```groovy
-implementation 'cn.vonce:flexsql-android:1.7.2'
-annotationProcessor 'cn.vonce:flexsql-android:1.7.2'
+implementation 'cn.vonce:flexsql-android:1.8.0-beta5'
+annotationProcessor 'cn.vonce:flexsql-android:1.8.0-beta5'
 ```
 
 ##### 2. 标注实体类
@@ -263,6 +263,12 @@ public class UserController {
 
 }
 ```
+
+#### 安全说明（SQL 注入防护）
+
+- **值位置（已默认使用绑定参数）**：`useBindParam` 默认 `true`，查询/更新/插入/删除等条件值、插入值统一走 JDBC `PreparedStatement` 参数绑定，SQL 文本中只出现 `?` 占位符，用户数据不进入 SQL 文本（MyBatis 路径会改写为 `#{_pN}`）。`SqlBeanProvider` 不带 `bindParams` 出参的旧签名已标记 `@Deprecated`，仅作兼容并退回字面量转义。
+- **标识符位置（无法使用绑定参数，框架做白名单校验）**：表名、Schema、表/列别名、列名、`ORDER BY` / `GROUP BY` 列名、条件字段名等字符串入口只允许「字母（含中文等 Unicode 字母）、数字、下划线、`$`、`#`」（列引用允许 `别名.列名`），含空白、引号、分号、注释符等非法字符会直接抛出 `SqlBeanException`；渲染标识符时还会对内部的引号转义符做加倍处理，防止提前闭合。
+- **原生 SQL 写法（调用方需自行保证安全）**：`where(String, Object...)` / `having(String, Object...)` 的 SQL 片段本身是原生表达式，`?` 参数在绑定模式下仍会走绑定，但 SQL 片段、`${}` 模板、`orderByRaw` / `groupByRaw` / `columnRaw` 以及直接传入 `Column` / `Order` / `Group` 的表达式无法参数化，**严禁把外部输入直接拼进去**。排序、分组、列名等普通场景请优先使用类型安全的 Lambda / `Column` 重载。
 
 #### 文档说明
 
